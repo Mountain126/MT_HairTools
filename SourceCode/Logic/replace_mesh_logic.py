@@ -669,6 +669,58 @@ class ReplaceMeshLogic(object):
             "Select And Save Curve Mesh [{0}]", "Select And Save Curve Mesh [0]")
         om.MGlobal.displayInfo(u"Đã xóa Curve Mesh và gỡ attribute khỏi mesh.")
 
+    def select_library_children(self):
+        """Chọn toàn bộ mesh con được nhân ra từ mesh gốc của selection.
+
+        - Chọn mesh gốc: tìm các mesh có Library Mesh / Wrap Library Mesh trùng UUID của mesh gốc.
+          Mesh gốc đã bị Clear Library (mất attribute) vẫn tìm được, vì mesh con còn giữ UUID gốc.
+        - Chọn mesh con: đọc UUID mesh gốc từ attribute của nó rồi tìm các mesh khác cùng giá trị
+          (gồm cả mesh con đang chọn).
+        Mesh gốc không được đưa vào selection, chỉ chọn mesh con.
+        """
+        sel = cmds.ls(selection=True, long=True) or []
+        if not sel:
+            cmds.warning(u"Vui lòng chọn 1 mesh gốc hoặc mesh con.")
+            return
+
+        root_ids = []
+        for node in sel:
+            for source_id in _export_source_ids(node):
+                if source_id not in root_ids:
+                    root_ids.append(source_id)
+        if not root_ids:
+            cmds.warning(u"Không đọc được UUID của mesh đang chọn.")
+            return
+
+        attr_names = []
+        for attr_name in (LIBRARY_MESH_ATTR, WARP_LIBRARY_MESH_ATTR):
+            attr_names.extend(_library_attr_names(attr_name))
+
+        children = []
+        seen = set()
+        for name in attr_names:
+            for obj in cmds.ls("*.{0}".format(name), long=True, objectsOnly=True) or []:
+                if obj in seen:
+                    continue
+                stored = _get_string_attr(obj, name)
+                if not stored or stored not in root_ids:
+                    continue
+                # Mesh gốc: giá trị attribute trùng UUID của chính nó, không chọn.
+                if stored == _get_uuid(obj):
+                    continue
+                # Transform còn attribute nhưng không còn mesh shape thật thì bỏ qua.
+                if not _has_export_mesh(obj):
+                    continue
+                seen.add(obj)
+                children.append(obj)
+
+        if not children:
+            cmds.warning(u"Không tìm thấy mesh con nào được tạo từ mesh đang chọn.")
+            return
+
+        cmds.select(children, replace=True)
+        om.MGlobal.displayInfo(u"Đã chọn {0} mesh con từ {1} mesh gốc.".format(len(children), len(root_ids)))
+
     def run_mirror(self):
         axes = [axis for axis in ("x", "y", "z") if self.mirror_axes[axis]]
         try:

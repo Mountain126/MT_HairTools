@@ -67,9 +67,13 @@ class MT_ReplaceMesh(logic.ReplaceMeshLogic):
         cmds.separator(h=2, style='in')
         cmds.text(label=u"Quét tất cả các đối tượng Place Holder muốn thay thế.\nSau đó ấn Replace Mesh From Library To Placeholder.", align="left", font="boldLabelFont")  
         
-        # Nút bật/tắt chế độ giữ lại Placeholder
-        self.btn_keep_ph = cmds.button(label="Keep Placeholder Mesh [OFF]", bgc=color01(128, 128, 128), h=btn_H, command=lambda *args: self.toggle_keep_placeholder())
-        
+        # Nút bật/tắt chế độ giữ lại Placeholder.
+        # Tạm ẩn vì chưa dùng tới (mặc định vẫn xóa Placeholder), giữ lại để sau này bật lại.
+        # self.btn_keep_ph = cmds.button(label="Keep Placeholder Mesh [OFF]", bgc=color01(128, 128, 128), h=btn_H, command=lambda *args: self.toggle_keep_placeholder())
+
+        # Chọn toàn bộ mesh con được nhân ra từ cùng mesh gốc với mesh đang chọn.
+        cmds.button(label="Select Library Children", bgc=color01(128, 128, 128), h=btn_H, command=lambda *args: self.select_library_children())
+
         cmds.button(label="Replace Mesh From Library To Placeholder", bgc=color01(238, 137, 38), h=btn_H, command=lambda *args: self.apply_snap())
         cmds.text(label=u"LƯU Ý:\nNút này được thiết kế để có thể thay thế 1 cách ngẫu nhiên từ tập hợp\nnhững Mesh được chọn vào vị trí của Place Holder.\nTrong trường hợp muốn thay thế chính xác Mesh mong muốn, bạn có thể\nlựa chọn 1 Mesh và ấn Select And Save Library Mesh.\nSau đó chọn các Place Holder để thay thế chính xác bằng Mesh đó.", align="left", font="obliqueLabelFont")
         cmds.setParent('..')
@@ -140,14 +144,15 @@ class MT_ReplaceMesh(logic.ReplaceMeshLogic):
         color = color01(118, 180, 255) if self.mirror_axes[axis] else color01(128, 128, 128)
         cmds.button(buttons[axis], edit=True, bgc=color)
 
-    def toggle_keep_placeholder(self):
-        self.keep_placeholder = not self.keep_placeholder
-        if self.keep_placeholder:
-            cmds.button(self.btn_keep_ph, edit=True, label="Keep Placeholder Mesh [ON]", bgc=color01(118, 180, 255))
-            om.MGlobal.displayInfo(u"Keep Placeholder Mesh: BẬT (Giữ lại các Placeholder sau khi thay thế).")
-        else:
-            cmds.button(self.btn_keep_ph, edit=True, label="Keep Placeholder Mesh [OFF]", bgc=color01(128, 128, 128))
-            om.MGlobal.displayInfo(u"Keep Placeholder Mesh: TẮT (Xóa các Placeholder sau khi thay thế).")
+    # Tạm ẩn cùng nút Keep Placeholder Mesh, giữ lại để sau này bật lại.
+    # def toggle_keep_placeholder(self):
+    #     self.keep_placeholder = not self.keep_placeholder
+    #     if self.keep_placeholder:
+    #         cmds.button(self.btn_keep_ph, edit=True, label="Keep Placeholder Mesh [ON]", bgc=color01(118, 180, 255))
+    #         om.MGlobal.displayInfo(u"Keep Placeholder Mesh: BẬT (Giữ lại các Placeholder sau khi thay thế).")
+    #     else:
+    #         cmds.button(self.btn_keep_ph, edit=True, label="Keep Placeholder Mesh [OFF]", bgc=color01(128, 128, 128))
+    #         om.MGlobal.displayInfo(u"Keep Placeholder Mesh: TẮT (Xóa các Placeholder sau khi thay thế).")
 
     def browse_root_folder(self):
         folder = cmds.fileDialog2(fileMode=3, caption=u"Chọn thư mục gốc để chứa các Folder Export")

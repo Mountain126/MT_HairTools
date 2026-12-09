@@ -194,6 +194,40 @@ def _stamp_orig_uuid(node):
     cmds.setAttr(plug, uuid, type="string")
     return uuid
 
+def _dag_node_shown(node):
+    """True nếu bản thân node không bị ẩn: visibility, lodVisibility và Display Layer.
+
+    Display Layer tắt hiển thị điều khiển node qua drawOverride (overrideEnabled + overrideVisibility).
+    """
+    try:
+        if not cmds.getAttr(node + ".visibility") or not cmds.getAttr(node + ".lodVisibility"):
+            return False
+        if cmds.getAttr(node + ".overrideEnabled") and not cmds.getAttr(node + ".overrideVisibility"):
+            return False
+    except Exception:
+        pass
+    return True
+
+def _is_mesh_visible(node, cache=None):
+    """True nếu transform đang thực sự hiện trong viewport.
+
+    Bản thân node và mọi group cha phải đang hiện, và còn ít nhất 1 mesh shape thật đang hiện.
+    cmds.ls(visible=True) không đủ: nó bỏ qua Display Layer, lodVisibility và shape bị ẩn riêng.
+    cache (dict) dùng chung giữa các lần gọi để không kiểm tra lại các group cha giống nhau.
+    """
+    if cache is None:
+        cache = {}
+    parts = node.split("|")
+    # Duyệt từ node lên tới gốc: "|a|b|c" -> "|a|b|c", "|a|b", "|a".
+    for i in range(len(parts), 1, -1):
+        path = "|".join(parts[:i])
+        if path not in cache:
+            cache[path] = _dag_node_shown(path)
+        if not cache[path]:
+            return False
+    shapes = cmds.listRelatives(node, shapes=True, type="mesh", noIntermediate=True, fullPath=True) or []
+    return any(_dag_node_shown(s) for s in shapes)
+
 def _world_scale(node):
     """Scale world của node theo 3 trục local, lấy từ độ dài 3 hàng đầu của world matrix.
 
@@ -738,6 +772,8 @@ class ReplaceMeshLogic(object):
         - Chọn mesh con: đọc UUID mesh gốc từ attribute của nó rồi tìm các mesh khác cùng giá trị
           (gồm cả mesh con đang chọn).
         Mesh gốc không được đưa vào selection, chỉ chọn mesh con.
+        Chỉ chọn mesh con đang hiện trong viewport; mesh đang ẩn (Hide, group cha ẩn,
+        Display Layer tắt) bị bỏ qua.
         """
         sel = cmds.ls(selection=True, long=True) or []
         if not sel:
@@ -759,6 +795,8 @@ class ReplaceMeshLogic(object):
 
         children = []
         seen = set()
+        hidden = 0
+        visible_cache = {}
         for name in attr_names:
             for obj in cmds.ls("*.{0}".format(name), long=True, objectsOnly=True) or []:
                 if obj in seen:
@@ -773,14 +811,24 @@ class ReplaceMeshLogic(object):
                 if not _has_export_mesh(obj):
                     continue
                 seen.add(obj)
+                # Mesh con đang ẩn thì không chọn, chỉ đếm để báo lại.
+                if not _is_mesh_visible(obj, visible_cache):
+                    hidden += 1
+                    continue
                 children.append(obj)
 
         if not children:
-            cmds.warning(u"Không tìm thấy mesh con nào được tạo từ mesh đang chọn.")
+            if hidden:
+                cmds.warning(u"Có {0} mesh con của mesh đang chọn nhưng tất cả đều đang ẩn.".format(hidden))
+            else:
+                cmds.warning(u"Không tìm thấy mesh con nào được tạo từ mesh đang chọn.")
             return
 
         cmds.select(children, replace=True)
-        om.MGlobal.displayInfo(u"Đã chọn {0} mesh con từ {1} mesh gốc.".format(len(children), len(root_ids)))
+        msg = u"Đã chọn {0} mesh con đang hiện từ {1} mesh gốc.".format(len(children), len(root_ids))
+        if hidden:
+            msg += u" Bỏ qua {0} mesh con đang ẩn.".format(hidden)
+        om.MGlobal.displayInfo(msg)
 
     def export_library_mesh(self):
         """Xuất các mesh gốc đang chọn ra file .ma, kèm UUID hiện tại trong attribute origUUID.

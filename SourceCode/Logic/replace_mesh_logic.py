@@ -34,6 +34,12 @@ _LIBRARY_ATTR_ALIASES = {
     LIBRARY_MESH_ATTR: ("mtLibraryMeshUUID",),
     WARP_LIBRARY_MESH_ATTR: ("mtWarpLibraryMeshUUID",),
 }
+# Attribute tạm, ghi UUID của mesh gốc vào file .ma khi Export Library Mesh.
+# Lúc Import, UUID này được trả lại cho node rồi attribute bị xóa, nên scene không còn dấu thừa
+# (tránh mesh con duplicate từ mesh gốc mang theo attribute này).
+ORIG_UUID_ATTR = "origUUID"
+# optionVar nhớ thư mục lần Export/Import Library Mesh gần nhất.
+_LIBRARY_FILE_DIR_VAR = "MT_ReplaceMesh_LibraryFileDir"
 
 def _apply_stored_mirror(src, dst):
     """Mesh nguồn có attribute mirror thì đảo đỉnh bản replace cho đúng hướng."""
@@ -162,6 +168,59 @@ def _export_source_ids(node):
         if own_uuid:
             ids.append(own_uuid)
     return ids
+
+def _is_library_child(node):
+    """True nếu node là mesh con: có dấu Library trỏ tới UUID khác UUID của chính nó."""
+    own_uuid = _get_uuid(node)
+    for attr_name in (LIBRARY_MESH_ATTR, WARP_LIBRARY_MESH_ATTR):
+        for name in _library_attr_names(attr_name):
+            stored = _get_string_attr(node, name)
+            if stored and stored != own_uuid:
+                return True
+    return False
+
+def _stamp_orig_uuid(node):
+    """Ghi UUID hiện tại của node vào origUUID (mở khóa trước nếu attribute đã bị khóa)."""
+    uuid = _get_uuid(node)
+    if not uuid:
+        return None
+    if not cmds.attributeQuery(ORIG_UUID_ATTR, node=node, exists=True):
+        cmds.addAttr(node, longName=ORIG_UUID_ATTR, niceName="Original UUID", dataType="string")
+    plug = "{0}.{1}".format(node, ORIG_UUID_ATTR)
+    try:
+        cmds.setAttr(plug, lock=False)
+    except Exception:
+        pass
+    cmds.setAttr(plug, uuid, type="string")
+    return uuid
+
+def _world_scale(node):
+    """Scale world của node theo 3 trục local, lấy từ độ dài 3 hàng đầu của world matrix.
+
+    Luôn trả về số dương: phần lật (scale âm) của Placeholder đã do _apply_stored_mirror xử lý,
+    lấy cả dấu âm sẽ làm mesh bị lật thêm lần nữa. Trục nào gần bằng 0 thì giữ 1 để mesh không bị bẹp.
+    """
+    m = cmds.xform(node, query=True, worldSpace=True, matrix=True)
+    scale = []
+    for row in range(3):
+        x, y, z = m[row * 4], m[row * 4 + 1], m[row * 4 + 2]
+        length = math.sqrt(x * x + y * y + z * z)
+        scale.append(length if length > 1e-6 else 1.0)
+    return scale
+
+def _library_file_dir():
+    """Thư mục mở sẵn trong hộp thoại: lần dùng gần nhất, rồi tới thư mục scene, cuối cùng là project."""
+    if cmds.optionVar(exists=_LIBRARY_FILE_DIR_VAR):
+        folder = cmds.optionVar(query=_LIBRARY_FILE_DIR_VAR)
+        if folder and os.path.isdir(folder):
+            return folder
+    scene = cmds.file(query=True, sceneName=True)
+    if scene and os.path.isdir(os.path.dirname(scene)):
+        return os.path.dirname(scene)
+    return cmds.workspace(query=True, rootDirectory=True) or ""
+
+def _remember_library_file_dir(path):
+    cmds.optionVar(stringValue=(_LIBRARY_FILE_DIR_VAR, os.path.dirname(path)))
 
 def _has_export_mesh(node):
     """True nếu transform còn ít nhất một mesh shape không phải intermediate (shape thật để xuất OBJ).
@@ -557,6 +616,8 @@ class ReplaceMeshLogic(object):
         self.source_memory = []
         self.warp_source_memory = []
         self.keep_placeholder = False
+        # Giữ scale của Placeholder cho mesh sau khi Replace (mặc định bật).
+        self.keep_scale = True
         self.mirror_axes = {"x": False, "y": False, "z": False}
 
     # Các hàm dưới đây do lớp UI MT_ReplaceMesh ghi đè; bản ở đây không làm gì.
@@ -721,6 +782,125 @@ class ReplaceMeshLogic(object):
         cmds.select(children, replace=True)
         om.MGlobal.displayInfo(u"Đã chọn {0} mesh con từ {1} mesh gốc.".format(len(children), len(root_ids)))
 
+    def export_library_mesh(self):
+        """Xuất các mesh gốc đang chọn ra file .ma, kèm UUID hiện tại trong attribute origUUID.
+
+        Attribute origUUID chỉ gắn tạm trong lúc xuất, xuất xong gỡ ngay khỏi scene cũ.
+        Mesh con (dấu Library trỏ tới mesh gốc khác) bị bỏ qua.
+        """
+        sel = cmds.ls(selection=True, long=True) or []
+        roots = []
+        skipped = []
+        for node in sel:
+            # Chọn nhầm shape thì lấy transform cha.
+            if cmds.objectType(node, isAType="shape"):
+                parents = cmds.listRelatives(node, parent=True, fullPath=True) or []
+                if not parents:
+                    continue
+                node = parents[0]
+            if not cmds.objectType(node, isAType="transform") or node in roots or node in skipped:
+                continue
+            if _is_library_child(node):
+                skipped.append(node)
+                continue
+            roots.append(node)
+
+        if skipped:
+            cmds.warning(u"Bỏ qua {0} mesh con (được replace từ mesh gốc khác): {1}".format(
+                len(skipped), ", ".join(n.split("|")[-1] for n in skipped)))
+        if not roots:
+            cmds.warning(u"Vui lòng chọn ít nhất 1 Mesh Gốc để Export.")
+            return
+
+        result = cmds.fileDialog2(fileMode=0, caption=u"Export Library Mesh", fileFilter="Maya ASCII (*.ma)",
+                                  startingDirectory=_library_file_dir())
+        if not result:
+            return
+        path = result[0]
+        if not path.lower().endswith(".ma"):
+            path += ".ma"
+
+        stamped = []
+        try:
+            for node in roots:
+                if _stamp_orig_uuid(node):
+                    stamped.append(node)
+            cmds.select(roots, replace=True)
+            cmds.file(path, force=True, exportSelected=True, type="mayaAscii", preserveReferences=False)
+        except Exception as exc:
+            cmds.warning(u"Export Library Mesh thất bại: {0}".format(exc))
+            return
+        finally:
+            for node in stamped:
+                _remove_string_attr(node, ORIG_UUID_ATTR)
+            try:
+                cmds.select(sel, replace=True)
+            except Exception:
+                pass
+
+        _remember_library_file_dir(path)
+        om.MGlobal.displayInfo(u"Đã xuất {0} mesh gốc (giữ UUID) ra: {1}".format(len(stamped), path))
+
+    def import_library_mesh(self):
+        """Import file .ma đã Export Library Mesh và trả lại UUID cũ cho các mesh gốc.
+
+        Mesh gốc lấy lại UUID cũ thì mesh con trong scene vẫn tìm được nó, và dấu Library
+        (trùng UUID của chính nó) được nhận lại vào Library Mesh / Curve Mesh.
+        Nếu UUID cũ đã có node khác dùng (vd Import 2 lần) thì giữ UUID mới để tránh trùng.
+        """
+        result = cmds.fileDialog2(fileMode=1, caption=u"Import Library Mesh",
+                                  fileFilter="Maya Files (*.ma *.mb);;Maya ASCII (*.ma);;Maya Binary (*.mb)",
+                                  startingDirectory=_library_file_dir())
+        if not result:
+            return
+        path = result[0]
+        file_type = "mayaBinary" if path.lower().endswith(".mb") else "mayaAscii"
+        try:
+            new_nodes = cmds.file(path, i=True, type=file_type, ignoreVersion=True,
+                                  preserveReferences=True, returnNewNodes=True) or []
+        except Exception as exc:
+            cmds.warning(u"Import Library Mesh thất bại: {0}".format(exc))
+            return
+        _remember_library_file_dir(path)
+
+        imported_roots = []
+        restored = 0
+        kept = 0
+        clashed = []
+        for node in cmds.ls(new_nodes, long=True) or []:
+            if not cmds.attributeQuery(ORIG_UUID_ATTR, node=node, exists=True):
+                continue
+            old_uuid = _get_string_attr(node, ORIG_UUID_ATTR)
+            _remove_string_attr(node, ORIG_UUID_ATTR)
+            imported_roots.append(node)
+            if not old_uuid:
+                continue
+            if old_uuid == _get_uuid(node):
+                kept += 1
+                continue
+            if cmds.ls(old_uuid):
+                clashed.append(node)
+                continue
+            try:
+                cmds.rename(node, old_uuid, uuid=True)
+                restored += 1
+            except Exception as exc:
+                cmds.warning(u"Không trả được UUID cho '{0}': {1}".format(node, exc))
+
+        self.restore_libraries_from_scene()
+
+        if clashed:
+            cmds.warning(u"{0} mesh không lấy lại được UUID vì UUID đó đã có trong scene "
+                         u"(mesh gốc đã có sẵn hoặc đã Import trước đó): {1}".format(
+                             len(clashed), ", ".join(n.split("|")[-1] for n in clashed)))
+        if not imported_roots:
+            cmds.warning(u"File không có mesh nào mang origUUID (không phải file xuất từ Export Library Mesh).")
+            return
+
+        cmds.select(imported_roots, replace=True)
+        om.MGlobal.displayInfo(u"Đã import {0} mesh gốc: {1} lấy lại UUID cũ, {2} giữ nguyên UUID.".format(
+            len(imported_roots), restored, kept))
+
     def run_mirror(self):
         axes = [axis for axis in ("x", "y", "z") if self.mirror_axes[axis]]
         try:
@@ -770,7 +950,8 @@ class ReplaceMeshLogic(object):
                 # cmds.xform(ph, centerPivots=True)
                 ph_pos = cmds.xform(ph, query=True, worldSpace=True, rotatePivot=True)
                 ph_rot = cmds.xform(ph, query=True, worldSpace=True, rotation=True)
-                
+                ph_scale = _world_scale(ph) if self.keep_scale else None
+
                 # 3. Nhân bản Mesh từ Library
                 source_uuid = random.choice(self.source_memory)
                 source_mesh = _resolve_uuid(source_uuid)
@@ -794,6 +975,10 @@ class ReplaceMeshLogic(object):
                 
                 cmds.xform(dup_mesh, worldSpace=True, absolute=True, translation=ph_pos)
                 cmds.xform(dup_mesh, worldSpace=True, absolute=True, rotation=ph_rot)
+                # Lúc này dup_mesh chưa có cha nên scale local cũng là scale world.
+                # Khi parent vào group ở bước 5, Maya tự giữ nguyên kích thước world.
+                if ph_scale:
+                    cmds.setAttr("{0}.scale".format(dup_mesh), ph_scale[0], ph_scale[1], ph_scale[2], type="double3")
 
                 # 5. Kế thừa Group và Display Layer của Placeholder
                 if ph_parent and cmds.objExists(ph_parent):

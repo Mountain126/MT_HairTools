@@ -48,9 +48,14 @@ class MT_ReplaceMesh(logic.ReplaceMeshLogic):
         cmds.columnLayout(adjustableColumn=True, parent=replaceMesh_frame, rowSpacing=6)
         cmds.text(label=u"Hãy quét những Mesh muốn dùng để thay thế vị trí cho các đối\ntượng Place Holder. Sau đó ấn Select And Save Library Mesh.", align="left", font="boldLabelFont")
         
-        cmds.rowColumnLayout(numberOfColumns=2, columnSpacing=[(2, 6)])
-        cmds.button(label="Clear Library Mesh", w=130, h=btn_H, command=lambda *args: self.clear_library_memory())
-        self.btn_load_source = cmds.button(label="Select And Save Library Mesh [0]", bgc=color01(128, 128, 128), w=winWidth-170, h=btn_H, command=lambda *args: self.load_sources_to_memory())
+        # Nút Clear rộng cố định 130px bám mép trái, nút Select And Save giãn tới khít mép phải.
+        lib_form = cmds.formLayout()
+        btn_clear_lib = cmds.button(label="Clear Library Mesh", w=130, h=btn_H, command=lambda *args: self.clear_library_memory())
+        self.btn_load_source = cmds.button(label="Select And Save Library Mesh [0]", bgc=color01(128, 128, 128), h=btn_H, command=lambda *args: self.load_sources_to_memory())
+        cmds.formLayout(lib_form, edit=True,
+                        attachForm=[(btn_clear_lib, "left", 0), (btn_clear_lib, "top", 0),
+                                    (self.btn_load_source, "right", 0), (self.btn_load_source, "top", 0)],
+                        attachControl=[(self.btn_load_source, "left", 6, btn_clear_lib)])
         cmds.setParent('..')
         
         cmds.separator(h=2, style='in')
@@ -74,7 +79,16 @@ class MT_ReplaceMesh(logic.ReplaceMeshLogic):
         # Chọn toàn bộ mesh con được nhân ra từ cùng mesh gốc với mesh đang chọn.
         cmds.button(label="Select Library Children", bgc=color01(128, 128, 128), h=btn_H, command=lambda *args: self.select_library_children())
 
-        cmds.button(label="Replace Mesh From Library To Placeholder", bgc=color01(238, 137, 38), h=btn_H, command=lambda *args: self.apply_snap())
+        # Nút Replace thu ngắn lại, bên cạnh là nút bật/tắt giữ scale của Placeholder (mặc định bật).
+        # Dùng formLayout gắn 2 mép để hàng nút kéo giãn khít mép phải như các nút 1 hàng.
+        replace_form = cmds.formLayout()
+        btn_replace = cmds.button(label="Replace Mesh From Library To Placeholder", bgc=color01(238, 137, 38), h=btn_H, command=lambda *args: self.apply_snap())
+        self.btn_keep_scale = cmds.button(label="Keep Scale", w=84, h=btn_H, bgc=color01(118, 180, 255) if self.keep_scale else color01(128, 128, 128), command=lambda *args: self.toggle_keep_scale())
+        cmds.formLayout(replace_form, edit=True,
+                        attachForm=[(btn_replace, "left", 0), (btn_replace, "top", 0),
+                                    (self.btn_keep_scale, "right", 0), (self.btn_keep_scale, "top", 0)],
+                        attachControl=[(btn_replace, "right", 6, self.btn_keep_scale)])
+        cmds.setParent('..')
         cmds.text(label=u"LƯU Ý:\nNút này được thiết kế để có thể thay thế 1 cách ngẫu nhiên từ tập hợp\nnhững Mesh được chọn vào vị trí của Place Holder.\nTrong trường hợp muốn thay thế chính xác Mesh mong muốn, bạn có thể\nlựa chọn 1 Mesh và ấn Select And Save Library Mesh.\nSau đó chọn các Place Holder để thay thế chính xác bằng Mesh đó.", align="left", font="obliqueLabelFont")
         cmds.setParent('..')
         cmds.setParent('..')
@@ -85,9 +99,14 @@ class MT_ReplaceMesh(logic.ReplaceMeshLogic):
         replaceMeshToCurve_frame = cmds.frameLayout(label="2. Replace Mesh To Curves", collapsable=True, collapse=True, bgc=color01(33, 41, 84), marginHeight=6, marginWidth=6)
         cmds.columnLayout(adjustableColumn=True, parent=replaceMeshToCurve_frame, rowSpacing=6)
         cmds.text(label=u"Chọn Mesh và ấn Select And Save Curve Mesh.", align="left", font="boldLabelFont")
-        cmds.rowColumnLayout(numberOfColumns=2, columnSpacing=[(2, 6)])
-        cmds.button(label="Clear Curve Mesh", w=130, h=btn_H, command=lambda *args: self.clear_warp_memory())
-        self.btn_load_warp_source = cmds.button(label="Select And Save Curve Mesh [0]", bgc=color01(128, 128, 128), w=winWidth-170, h=btn_H, command=lambda *args: self.load_warp_sources_to_memory())
+        # Giống hàng Library ở nhóm 1: Clear cố định bên trái, Select And Save giãn khít mép phải.
+        warp_lib_form = cmds.formLayout()
+        btn_clear_warp = cmds.button(label="Clear Curve Mesh", w=130, h=btn_H, command=lambda *args: self.clear_warp_memory())
+        self.btn_load_warp_source = cmds.button(label="Select And Save Curve Mesh [0]", bgc=color01(128, 128, 128), h=btn_H, command=lambda *args: self.load_warp_sources_to_memory())
+        cmds.formLayout(warp_lib_form, edit=True,
+                        attachForm=[(btn_clear_warp, "left", 0), (btn_clear_warp, "top", 0),
+                                    (self.btn_load_warp_source, "right", 0), (self.btn_load_warp_source, "top", 0)],
+                        attachControl=[(self.btn_load_warp_source, "left", 6, btn_clear_warp)])
         cmds.setParent('..')
         cmds.text(label=u"Quét chọn các đường Curve muốn thay thế.\nSau đó ấn Replace Mesh To Curves.", align="left", font="boldLabelFont")
         cmds.button(label=u"Replace Mesh To Curves", bgc=color01(238, 137, 38), h=btn_H, command=lambda *args: self.apply_warp())
@@ -104,9 +123,28 @@ class MT_ReplaceMesh(logic.ReplaceMeshLogic):
         cmds.setParent('..')
         
         # ==========================================
-        # PHẦN 3: EXPORT (ZBRUSH PIPELINE)
+        # PHẦN 3: EXPORT / IMPORT MESH GỐC (GIỮ UUID)
         # ==========================================
-        export_frame = cmds.frameLayout(label="3. Export (To ZBrush Keep Subdiv & Detail)", collapsable=True, collapse=True, bgc=color01(33, 41, 84), marginHeight=6, marginWidth=6)
+        library_file_frame = cmds.frameLayout(label="3. Export / Import Library Mesh (Keep UUID)", collapsable=True, collapse=True, bgc=color01(33, 41, 84), marginHeight=6, marginWidth=6)
+        cmds.columnLayout(adjustableColumn=True, parent=library_file_frame, rowSpacing=6)
+        cmds.text(label=u"Ở scene cũ, chọn các Mesh Gốc rồi ấn Export Library Mesh để xuất\nra file .ma. Sang scene mới, ấn Import Library Mesh và chọn file đó.", align="left", font="boldLabelFont")
+        # 2 nút chia đôi bề ngang, cách nhau 6px, gắn khít 2 mép.
+        lib_file_form = cmds.formLayout()
+        btn_export_lib = cmds.button(label="Export Library Mesh (.ma)", h=btn_H, command=lambda *args: self.export_library_mesh())
+        btn_import_lib = cmds.button(label="Import Library Mesh (.ma)", h=btn_H, command=lambda *args: self.import_library_mesh())
+        cmds.formLayout(lib_file_form, edit=True,
+                        attachForm=[(btn_export_lib, "left", 0), (btn_export_lib, "top", 0),
+                                    (btn_import_lib, "right", 0), (btn_import_lib, "top", 0)],
+                        attachPosition=[(btn_export_lib, "right", 3, 50), (btn_import_lib, "left", 3, 50)])
+        cmds.setParent('..')
+        cmds.text(label=u"LƯU Ý:\nMesh Gốc sau khi Import lấy lại đúng UUID như ở scene cũ, nên mesh\ncon trong scene mới vẫn tìm được Mesh Gốc của nó (Select Library\nChildren, Replace, Export To Root Folder...).\nMesh con (đã replace từ Mesh Gốc khác) sẽ bị bỏ qua khi Export.\nNếu UUID đó đã có trong scene (vd Import 2 lần) thì Mesh Import vào\nsẽ giữ UUID mới để tránh trùng.", align="left", font="obliqueLabelFont")
+        cmds.setParent('..')
+        cmds.setParent('..')
+
+        # ==========================================
+        # PHẦN 4: EXPORT (ZBRUSH PIPELINE)
+        # ==========================================
+        export_frame = cmds.frameLayout(label="4. Export (To ZBrush Keep Subdiv & Detail)", collapsable=True, collapse=True, bgc=color01(33, 41, 84), marginHeight=6, marginWidth=6)
         cmds.columnLayout(adjustableColumn=True, parent=export_frame, rowSpacing=6)
         cmds.text(label=u"Để có thể xuất các Mesh đã được Replace và đưa sang Zbrush mà\nvẫn có thể lấy lại được Detail.\nĐầu tiên hãy chọn 1 thư mục gốc để xuất các mesh OBJ ra đó!", align="left", font="boldLabelFont")
         self.tf_root_folder = cmds.textFieldButtonGrp(label=u"Root Folder: ", text="", buttonLabel=u"Browse...", columnWidth3=(75, 211, 60), adjustableColumn=2, buttonCommand=self.browse_root_folder)
@@ -143,6 +181,15 @@ class MT_ReplaceMesh(logic.ReplaceMeshLogic):
         buttons = {"x": self.btn_mirror_x, "y": self.btn_mirror_y, "z": self.btn_mirror_z}
         color = color01(118, 180, 255) if self.mirror_axes[axis] else color01(128, 128, 128)
         cmds.button(buttons[axis], edit=True, bgc=color)
+
+    def toggle_keep_scale(self):
+        self.keep_scale = not self.keep_scale
+        if self.keep_scale:
+            cmds.button(self.btn_keep_scale, edit=True, bgc=color01(118, 180, 255))
+            om.MGlobal.displayInfo(u"Keep Scale: BẬT (Mesh sau khi Replace giữ scale của Placeholder).")
+        else:
+            cmds.button(self.btn_keep_scale, edit=True, bgc=color01(128, 128, 128))
+            om.MGlobal.displayInfo(u"Keep Scale: TẮT (Mesh sau khi Replace giữ kích thước gốc của Library Mesh).")
 
     # Tạm ẩn cùng nút Keep Placeholder Mesh, giữ lại để sau này bật lại.
     # def toggle_keep_placeholder(self):

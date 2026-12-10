@@ -23,6 +23,59 @@ def get_clean_command(module_name, func_name, tool_dir):
         "{1}.{2}()"
     ).format(tool_dir_safe, module_name, func_name)
 
+HOTKEY_SET_NAME = "MT_HairTools_Hotkeys"
+
+
+def ensure_editable_hotkey_set():
+    """Đảm bảo hotkey set hiện tại cho phép sửa.
+
+    Từ Maya 2016, bộ "Maya_Default" bị khóa nên cmds.hotkey sẽ báo lỗi.
+    Khi đó tạo (hoặc dùng lại) một bộ hotkey riêng sao chép từ Maya_Default
+    rồi đặt nó làm bộ hiện tại.
+    """
+    try:
+        current_set = cmds.hotkeySet(query=True, current=True)
+    except Exception:
+        # Maya quá cũ, chưa có hotkeySet: cứ gán thẳng
+        return True
+
+    if current_set != "Maya_Default":
+        return True
+
+    try:
+        if not cmds.hotkeySet(HOTKEY_SET_NAME, exists=True):
+            cmds.hotkeySet(HOTKEY_SET_NAME, source="Maya_Default", current=True)
+        else:
+            cmds.hotkeySet(HOTKEY_SET_NAME, edit=True, current=True)
+        return True
+    except Exception as e:
+        cmds.warning(u"Không tạo được hotkey set riêng: {0}".format(e))
+        return False
+
+
+def setup_hotkeys():
+    """Gán phím tắt cho MT_HairTools, mỗi phím gán riêng để một phím lỗi không kéo theo phím khác."""
+    ensure_editable_hotkey_set()
+
+    hotkeys = [
+        ("3", True, "MT_SnapCurve_RTC_NameCmd"),
+        ("4", True, "MT_SnapCV0_RTC_NameCmd"),
+        ("0", False, "MT_SelectionCounterUI_RTC_NameCmd"),
+    ]
+    for key, use_alt, name_cmd in hotkeys:
+        try:
+            cmds.hotkey(keyShortcut=key, altModifier=use_alt, name=name_cmd)
+        except Exception as e:
+            cmds.warning(u"Không gán được phím tắt {0}{1} cho {2}: {3}".format(
+                "Alt+" if use_alt else "", key, name_cmd, e))
+
+    # Lưu hotkey để lần mở Maya sau vẫn còn
+    try:
+        cmds.savePrefs(hotkeys=True)
+    except Exception:
+        pass
+
+
 def install_to_shelf():
     try:
         current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -71,12 +124,7 @@ def install_to_shelf():
         name_cmd = rtc_name + "_NameCmd"
         cmds.nameCommand(name_cmd, annotation=rtc_name, command=rtc_name)
 
-    try:
-        cmds.hotkey(keyShortcut='3', altModifier=True, name="MT_SnapCurve_RTC_NameCmd")
-        cmds.hotkey(keyShortcut='4', altModifier=True, name="MT_SnapCV0_RTC_NameCmd")
-        cmds.hotkey(keyShortcut='0', name="MT_SelectionCounterUI_RTC_NameCmd")
-    except Exception:
-        pass
+    setup_hotkeys()
 
     # 3. Kiểm tra Shelf hiện tại và dọn các nút cũ (tránh nhân đôi nút khi cài lại)
     gShelfTopLevel = mel.eval('$tmpVar=$gShelfTopLevel')

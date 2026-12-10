@@ -242,6 +242,42 @@ def _world_scale(node):
         scale.append(length if length > 1e-6 else 1.0)
     return scale
 
+def _delete_orphan_intermediate_shapes(node):
+    """Xóa các shape intermediate thừa dưới node (gồm cả node con nếu node là group).
+
+    cmds.duplicate không chép history của mesh gốc nhưng vẫn chép shape intermediate của nó.
+    Shape này không còn nối vào đâu, lại bị makeIdentity/xform đẩy lệch khỏi mesh thật, khiến
+    tool khác đọc hết shape dưới transform tính sai vị trí và kích thước.
+    Lọc bằng attribute intermediateObject chứ không dùng cờ noIntermediate, vì Maya bỏ qua
+    cờ đó khi đi cùng allDescendents. Shape còn nối outMesh sang node khác thì giữ lại.
+    Trả về số shape đã xóa.
+    """
+    shapes = cmds.listRelatives(node, allDescendents=True, type="mesh", fullPath=True) or []
+    orphans = []
+    for shape in shapes:
+        try:
+            if not cmds.getAttr(shape + ".intermediateObject"):
+                continue
+        except Exception:
+            continue
+        if cmds.listConnections(shape + ".outMesh", source=False, destination=True):
+            continue
+        orphans.append(shape)
+    if orphans:
+        cmds.delete(orphans)
+    return len(orphans)
+
+def _bake_selection_pivot_orientation():
+    """Bake Custom Pivot (chỉ lấy Orientation) cho các object đang chọn, để góc xoay của pivot
+    được dồn vào rotate trước khi đọc ra đặt cho mesh thay thế."""
+    try:
+        cmds.optionVar(intValue=("bakeCustomPivotPos", 0)) # Tắt Bake Position
+        cmds.optionVar(intValue=("bakeCustomPivotOri", 1)) # Bật Bake Orientation
+        cmds.optionVar(intValue=("bakeCustomPivot", 2))    # Chế độ 2: Orientation
+        mel.eval("BakeCustomPivot;")
+    except Exception:
+        pass
+
 def _library_file_dir():
     """Thư mục mở sẵn trong hộp thoại: lần dùng gần nhất, rồi tới thư mục scene, cuối cùng là project."""
     if cmds.optionVar(exists=_LIBRARY_FILE_DIR_VAR):
@@ -967,95 +1003,183 @@ class ReplaceMeshLogic(object):
             cmds.warning(u"Vui lòng quét chọn các Placeholder trên màn hình.")
             return
 
-        # --- TỰ ĐỘNG BAKE PIVOT (CHỈ LẤY ORIENTATION) CHO CÁC PLACEHOLDER ---
-        try:
-            cmds.optionVar(intValue=("bakeCustomPivotPos", 0)) # Tắt Bake Position
-            cmds.optionVar(intValue=("bakeCustomPivotOri", 1)) # Bật Bake Orientation
-            cmds.optionVar(intValue=("bakeCustomPivot", 2))    # Chế độ 2: Orientation
-            mel.eval("BakeCustomPivot;")
-        except Exception:
-            pass
-            
+        _bake_selection_pivot_orientation()
+
         replaced_meshes = []
         success_count = 0
-        
+
         for ph in placeholders:
             try:
                 if not cmds.objExists(ph):
                     continue
 
-                # 1. Kiểm tra Group cha và Display Layer của Placeholder trước khi xử lý
-                ph_parents = cmds.listRelatives(ph, parent=True, fullPath=True)
-                ph_parent = ph_parents[0] if ph_parents else None
-
-                ph_layers = cmds.listConnections(ph, type="displayLayer") or []
-                ph_shapes = cmds.listRelatives(ph, shapes=True, fullPath=True) or []
-                for s in ph_shapes:
-                    ph_layers.extend(cmds.listConnections(s, type="displayLayer") or [])
-                ph_layers = [lyr for lyr in set(ph_layers) if lyr != "defaultLayer"]
-
-                # 2. Đưa Pivot về tâm hình học (Position) và lấy tọa độ + góc xoay (đã Bake)
-                # cmds.xform(ph, centerPivots=True)
-                ph_pos = cmds.xform(ph, query=True, worldSpace=True, rotatePivot=True)
-                ph_rot = cmds.xform(ph, query=True, worldSpace=True, rotation=True)
-                ph_scale = _world_scale(ph) if self.keep_scale else None
-
-                # 3. Nhân bản Mesh từ Library
+                # Chọn ngẫu nhiên 1 mesh trong Library
                 source_uuid = random.choice(self.source_memory)
                 source_mesh = _resolve_uuid(source_uuid)
                 if not source_mesh:
                     cmds.warning(u"Mesh nguồn (UUID {0}) không còn tồn tại.".format(source_uuid))
                     continue
 
-                source_short = source_mesh.split("|")[-1]
-                dup_mesh = cmds.duplicate(source_mesh, returnRootsOnly=True)[0]
-                
-                if cmds.listRelatives(dup_mesh, parent=True):
-                    dup_mesh = cmds.parent(dup_mesh, world=True)[0]
-
-                dup_mesh = cmds.rename(dup_mesh, "{0}_Replaced_#".format(source_short))
-                _copy_library_marks(source_mesh, dup_mesh)
-                
-                # 4. Chuẩn hóa Mesh bản sao và khớp vào vị trí + góc xoay của Placeholder
-                cmds.move(0, 0, 0, dup_mesh, absolute=True, rotatePivotRelative=True)
-                cmds.makeIdentity(dup_mesh, apply=True, translate=True, rotate=True, scale=True, normal=False)
-                _apply_stored_mirror(ph, dup_mesh)
-                
-                cmds.xform(dup_mesh, worldSpace=True, absolute=True, translation=ph_pos)
-                cmds.xform(dup_mesh, worldSpace=True, absolute=True, rotation=ph_rot)
-                # Lúc này dup_mesh chưa có cha nên scale local cũng là scale world.
-                # Khi parent vào group ở bước 5, Maya tự giữ nguyên kích thước world.
-                if ph_scale:
-                    cmds.setAttr("{0}.scale".format(dup_mesh), ph_scale[0], ph_scale[1], ph_scale[2], type="double3")
-
-                # 5. Kế thừa Group và Display Layer của Placeholder
-                if ph_parent and cmds.objExists(ph_parent):
-                    dup_mesh = cmds.parent(dup_mesh, ph_parent)[0]
-                else:
-                    grp_name = "{0}_Group".format(source_short)
-                    if not cmds.objExists(grp_name):
-                        cmds.group(empty=True, name=grp_name)
-                    dup_mesh = cmds.parent(dup_mesh, grp_name)[0]
-
-                for lyr in ph_layers:
-                    if cmds.objExists(lyr):
-                        cmds.editDisplayLayerMembers(lyr, dup_mesh, noRecurse=True)
-
-                replaced_meshes.append(dup_mesh)
-                
-                # 6. Xóa hoặc giữ lại Placeholder
-                if not self.keep_placeholder:
-                    cmds.delete(ph)
-
+                replaced_meshes.append(self._replace_with_source(ph, source_mesh))
                 success_count += 1
-                
+
             except Exception as e:
                 cmds.warning(u"Lỗi ở placeholder '{0}': {1}".format(ph, str(e)))
-                
+
         replaced_meshes = [mesh for mesh in replaced_meshes if cmds.objExists(mesh)]
         if replaced_meshes:
             cmds.select(replaced_meshes, replace=True)
             om.MGlobal.displayInfo(u"Thành công! Đã chuẩn hóa tọa độ và thay thế {0} placeholder.".format(success_count))
+
+    def revert_mesh(self):
+        """Thay mesh con đang chọn bằng bản sao mới của chính mesh gốc của nó.
+
+        Khác Replace: không chọn ngẫu nhiên trong Library mà đọc UUID mesh gốc lưu trên
+        attribute Library Mesh của mesh con, nên không cần Library đang có mesh nào.
+        Mesh con được coi như Placeholder: bản sao mới lấy vị trí, góc xoay, scale (khi bật
+        Keep Scale), mirror, Group cha và Display Layer của mesh con, rồi mesh con bị xóa.
+        Chỉ áp dụng cho mesh con tạo từ Replace Mesh To Place Holder; mesh con tạo từ
+        Replace Mesh To Curves (chỉ có Wrap Library Mesh) bị bỏ qua.
+        """
+        sel = cmds.ls(selection=True, long=True) or []
+        if not sel:
+            cmds.warning(u"Vui lòng chọn ít nhất 1 mesh con để Revert.")
+            return
+
+        # Gom các mesh con kèm mesh gốc của nó, chọn nhầm shape thì lấy transform cha.
+        jobs = []
+        seen = set()
+        not_child = []
+        warp_only = []
+        for node in sel:
+            if cmds.objectType(node, isAType="shape"):
+                parents = cmds.listRelatives(node, parent=True, fullPath=True) or []
+                if not parents:
+                    continue
+                node = parents[0]
+            if node in seen or not cmds.objectType(node, isAType="transform"):
+                continue
+            seen.add(node)
+
+            own_uuid = _get_uuid(node)
+            root_uuid = ""
+            for name in _library_attr_names(LIBRARY_MESH_ATTR):
+                root_uuid = _get_string_attr(node, name)
+                if root_uuid:
+                    break
+            if not root_uuid or root_uuid == own_uuid:
+                # Không có dấu Library, hoặc chính là mesh gốc.
+                if _is_library_child(node):
+                    warp_only.append(node)
+                else:
+                    not_child.append(node)
+                continue
+            jobs.append((node, root_uuid))
+
+        if not_child:
+            cmds.warning(u"Bỏ qua {0} object không phải mesh con của Library: {1}".format(
+                len(not_child), ", ".join(n.split("|")[-1] for n in not_child)))
+        if warp_only:
+            cmds.warning(u"Bỏ qua {0} mesh tạo từ Replace Mesh To Curves (hãy dùng Replace Mesh To Curves): {1}".format(
+                len(warp_only), ", ".join(n.split("|")[-1] for n in warp_only)))
+        if not jobs:
+            cmds.warning(u"Không có mesh con nào để Revert.")
+            return
+
+        cmds.select([child for child, _ in jobs], replace=True)
+        _bake_selection_pivot_orientation()
+
+        reverted = []
+        missing_root = []
+        for child, root_uuid in jobs:
+            try:
+                if not cmds.objExists(child):
+                    continue
+                root_mesh = _resolve_uuid(root_uuid)
+                if not root_mesh:
+                    missing_root.append(child)
+                    continue
+                reverted.append(self._replace_with_source(child, root_mesh, delete_target=True,
+                                                          keep_target_marks=True))
+            except Exception as e:
+                cmds.warning(u"Lỗi khi Revert '{0}': {1}".format(child, str(e)))
+
+        if missing_root:
+            cmds.warning(u"{0} mesh con không tìm thấy mesh gốc trong scene (hãy Import Library Mesh trước): {1}".format(
+                len(missing_root), ", ".join(n.split("|")[-1] for n in missing_root)))
+
+        reverted = [mesh for mesh in reverted if cmds.objExists(mesh)]
+        if reverted:
+            cmds.select(reverted, replace=True)
+            om.MGlobal.displayInfo(u"Đã Revert {0} mesh con về đúng mesh gốc của nó.".format(len(reverted)))
+
+    def _replace_with_source(self, target, source_mesh, delete_target=None, keep_target_marks=False):
+        """Nhân bản source_mesh rồi đặt vào vị trí, góc xoay, scale, Group và Display Layer của target.
+
+        target là Placeholder (Replace) hoặc mesh con (Revert). delete_target=None thì xóa
+        target theo nút Keep Placeholder. keep_target_marks=True thì mesh mới nhận lại dấu
+        Library Mesh / Wrap Library Mesh của target (dùng khi Revert). Trả về mesh mới.
+        """
+        # 1. Lấy Group cha và Display Layer của target trước khi xử lý
+        parents = cmds.listRelatives(target, parent=True, fullPath=True)
+        target_parent = parents[0] if parents else None
+
+        layers = cmds.listConnections(target, type="displayLayer") or []
+        for s in cmds.listRelatives(target, shapes=True, fullPath=True) or []:
+            layers.extend(cmds.listConnections(s, type="displayLayer") or [])
+        layers = [lyr for lyr in set(layers) if lyr != "defaultLayer"]
+
+        # 2. Lấy tọa độ pivot + góc xoay (đã Bake) và scale world của target
+        pos = cmds.xform(target, query=True, worldSpace=True, rotatePivot=True)
+        rot = cmds.xform(target, query=True, worldSpace=True, rotation=True)
+        scale = _world_scale(target) if self.keep_scale else None
+
+        # 3. Nhân bản mesh nguồn
+        source_short = source_mesh.split("|")[-1]
+        dup_mesh = cmds.duplicate(source_mesh, returnRootsOnly=True)[0]
+        if cmds.listRelatives(dup_mesh, parent=True):
+            dup_mesh = cmds.parent(dup_mesh, world=True)[0]
+        dup_mesh = cmds.rename(dup_mesh, "{0}_Replaced_#".format(source_short))
+        # Bỏ shape intermediate chép theo từ mesh gốc có history, trước khi chuẩn hóa vị trí.
+        _delete_orphan_intermediate_shapes(dup_mesh)
+        _copy_library_marks(source_mesh, dup_mesh)
+        if keep_target_marks:
+            # Mesh gốc có thể đã mất dấu Library (Clear Library hoặc Save Library bộ khác),
+            # nên chép dấu từ mesh con, nơi luôn giữ UUID mesh gốc, để còn Revert lại
+            # và Export To Root Folder được.
+            _copy_library_marks(target, dup_mesh)
+
+        # 4. Chuẩn hóa bản sao và khớp vào vị trí + góc xoay của target
+        cmds.move(0, 0, 0, dup_mesh, absolute=True, rotatePivotRelative=True)
+        cmds.makeIdentity(dup_mesh, apply=True, translate=True, rotate=True, scale=True, normal=False)
+        _apply_stored_mirror(target, dup_mesh)
+
+        cmds.xform(dup_mesh, worldSpace=True, absolute=True, translation=pos)
+        cmds.xform(dup_mesh, worldSpace=True, absolute=True, rotation=rot)
+        # Lúc này dup_mesh chưa có cha nên scale local cũng là scale world.
+        # Khi parent vào group ở bước 5, Maya tự giữ nguyên kích thước world.
+        if scale:
+            cmds.setAttr("{0}.scale".format(dup_mesh), scale[0], scale[1], scale[2], type="double3")
+
+        # 5. Kế thừa Group và Display Layer của target
+        if target_parent and cmds.objExists(target_parent):
+            dup_mesh = cmds.parent(dup_mesh, target_parent)[0]
+        else:
+            grp_name = "{0}_Group".format(source_short)
+            if not cmds.objExists(grp_name):
+                cmds.group(empty=True, name=grp_name)
+            dup_mesh = cmds.parent(dup_mesh, grp_name)[0]
+
+        for lyr in layers:
+            if cmds.objExists(lyr):
+                cmds.editDisplayLayerMembers(lyr, dup_mesh, noRecurse=True)
+
+        # 6. Xóa hoặc giữ lại target
+        if delete_target is None:
+            delete_target = not self.keep_placeholder
+        if delete_target:
+            cmds.delete(target)
+        return dup_mesh
 
     def update_pmv(self, axis_num, sld_name):
         val = cmds.floatSliderGrp(sld_name, query=True, value=True)

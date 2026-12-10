@@ -19,7 +19,7 @@ def color01(r, g, b):
     return (r/255.0, g/255.0, b/255.0)
 # Kích thước cố định khít với UI
 winWidth = 380 
-winHeight = 556 
+winHeight = 614
 btn_H = 26
 btn_W = 168 # Kích thước chính xác cho 2 nút đứng cạnh nhau trong cửa sổ 380px
 
@@ -89,7 +89,10 @@ class MT_ReplaceMesh(logic.ReplaceMeshLogic):
                                     (self.btn_keep_scale, "right", 0), (self.btn_keep_scale, "top", 0)],
                         attachControl=[(btn_replace, "right", 6, self.btn_keep_scale)])
         cmds.setParent('..')
-        cmds.text(label=u"LƯU Ý:\nNút này được thiết kế để có thể thay thế 1 cách ngẫu nhiên từ tập hợp\nnhững Mesh được chọn vào vị trí của Place Holder.\nTrong trường hợp muốn thay thế chính xác Mesh mong muốn, bạn có thể\nlựa chọn 1 Mesh và ấn Select And Save Library Mesh.\nSau đó chọn các Place Holder để thay thế chính xác bằng Mesh đó.", align="left", font="obliqueLabelFont")
+
+        # Thay mesh con bằng bản sao mới của chính mesh gốc của nó (tìm theo UUID, không ngẫu nhiên).
+        cmds.button(label="Revert Mesh To Library Source", h=btn_H, command=lambda *args: self.revert_mesh())
+        cmds.text(label=u"LƯU Ý:\nNút này được thiết kế để có thể thay thế 1 cách ngẫu nhiên từ tập hợp\nnhững Mesh được chọn vào vị trí của Place Holder.\nTrong trường hợp muốn thay thế chính xác Mesh mong muốn, bạn có thể\nlựa chọn 1 Mesh và ấn Select And Save Library Mesh.\nSau đó chọn các Place Holder để thay thế chính xác bằng Mesh đó.\nRevert: chọn mesh con rồi ấn Revert, mesh con được thay lại bằng\nđúng Mesh Gốc của nó (tìm theo UUID), không chọn ngẫu nhiên.", align="left", font="obliqueLabelFont")
         cmds.setParent('..')
         cmds.setParent('..')
 

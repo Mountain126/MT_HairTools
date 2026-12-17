@@ -1,0 +1,727 @@
+# -*- coding: utf-8 -*-
+"""Hiển thị Guide: đường Guide đậm và chấm to ở các CV đang chọn.
+
+- Đường Guide: đặt màu và lineWidth của shape theo thiết lập "guideColor",
+  "width" (lưu trong scene).
+- Chấm CV: khi Guide chuyển sang chế độ Control Vertex (chuột phải chọn Control
+  Vertex, hoặc F8 với kiểu chọn CV), mọi CV của Guide hiện chấm to màu
+  "dotColor", CV đang chọn đổi sang màu "dotSelColor". Chọn cả đường curve ở chế
+  độ Object thì không hiện. Chấm do plugin Plugins/MT_GuideDots.py vẽ: một node
+  locator ẩn đọc vùng chọn và hilite list mỗi lần viewport vẽ lại, nên kéo CV tới
+  đâu chấm theo tới đó, cỡ chấm tính bằng pixel. Node phụ ẩn trong Outliner,
+  không lưu vào file, không vào undo và không làm scene bị đánh dấu là chưa lưu.
+- Chế độ Guide (thiết lập "editGuides"): tắt đi thì mọi Guide chuyển sang kiểu
+  hiển thị Reference (đường màu xám), viewport không click hay quét chọn được,
+  Guide đang chọn hoặc đang ở chế độ Control Vertex bị bỏ ra, để khỏi chọn nhầm.
+- Khi kéo slider Guide CVs, các Guide đang rebuild hiện chấm ở mọi CV (kể cả ở chế
+  độ Object) để thấy ngay số CV, thả slider ra thì chấm tắt ngay.
+"""
+from __future__ import unicode_literals
+
+import os
+
+import maya.cmds as cmds
+import maya.api.OpenMaya as om2
+
+
+GUIDE_ATTR = 'isHairFlowGuide'
+HELPER_TAG = 'MTGuideDot'
+
+# Plugin vẽ chấm CV, nằm ở SourceCode/Plugins
+PLUGIN_NAME = 'MT_GuideDots'
+DOT_NODE_TYPE = 'mtGuideDots'
+
+# Thiết lập người dùng, lưu bằng optionVar (tên = VAR_PREFIX + khoá)
+VAR_PREFIX = 'MT_HairGuide_'
+DEFAULTS = {
+    'editGuides': 1,    # Chế độ Guide: bật thì chọn và chỉnh được Guide
+    'width': 3.0,       # Độ dày đường Guide
+    'guideColor': (1.0, 0.0, 0.0),  # Màu đường Guide, bộ 3 số RGB từ 0 đến 1
+    'dotSize': 10.0,    # Cỡ chấm CV, tính bằng pixel
+    'showDots': 1,      # Hiện chấm CV to khi Guide ở chế độ Control Vertex
+    'dotColor': (1.0, 0.45, 0.0),   # Màu chấm CV chưa chọn
+    'dotSelColor': (0.0, 1.0, 0.2), # Màu chấm CV đang chọn
+    'grabRadius': 80.0,     # Bán kính brush của Grab Guide, tính bằng pixel
+    'grabKeepLength': 1,    # Grab Guide giữ nguyên độ dài từng đoạn của Guide
+    'grabCollide': 1,       # Grab Guide đẩy CV bị kéo chìm vào Proxy ra ngoài bề mặt
+}
+
+# Module dùng chung với plugin để truyền vị trí vòng brush (trùng BRUSH_STATE_KEY của plugin)
+BRUSH_STATE_KEY = 'MT_GuideDots_state'
+BRUSH_COLOR = (1.0, 1.0, 0.4)
+
+# Giữ qua các lần reload để còn gỡ được scriptJob và callback cũ.
+# node: uuid của shape mtGuideDots đang dùng
+# preview: số lần bật xem trước, để hẹn giờ tắt cũ không tắt nhầm lần kéo mới
+_display = globals().get('_display', {'jobs': [], 'callbacks': [], 'node': None,
+                                      'paused': False})
+_display.setdefault('node', None)
+_display.setdefault('preview', 0)
+# Các Guide đang ở chế độ Control Vertex lúc rebuild gần nhất và kiểu chọn khi đó,
+# để bật lại sau undo/redo
+_display.setdefault('rebuild_hilite', [])
+_display.setdefault('rebuild_types', {})
+# Đang ở công cụ Grab Guide: giữ node vẽ dù tắt chấm CV, để còn vẽ vòng brush
+_display.setdefault('brush_tool', False)
+
+# Kiểu chọn component của curve khi chuột phải chọn trên object (selectType -ocm)
+_OCM_TYPES = ('controlVertex', 'editPoint', 'hull')
+
+# Tên undo chunk của thao tác rebuild bằng slider Guide CVs (guide_tool dùng chung)
+REBUILD_CHUNK = 'MT_RebuildGuide'
+
+# Thời gian chấm còn hiện sau khi thả slider Guide CVs (mili giây).
+# 0: tắt ngay khi thả (giữ lâu tạo cảm giác tool bị chậm)
+PREVIEW_HOLD_MS = 0
+
+
+# ---------------------------------------------------------------------------
+# Thiết lập
+# ---------------------------------------------------------------------------
+
+def get_setting(key):
+    var = VAR_PREFIX + key
+    default = DEFAULTS[key]
+    if not cmds.optionVar(exists=var):
+        return default
+    value = cmds.optionVar(query=var)
+    if isinstance(default, tuple):
+        value = list(value) if isinstance(value, (list, tuple)) else []
+        return tuple(value) if len(value) == 3 else default
+    return value
+
+
+def set_setting(key, value):
+    var = VAR_PREFIX + key
+    if isinstance(DEFAULTS[key], tuple):
+        # optionVar dạng mảng: ghi phần tử đầu rồi nối thêm các phần tử sau
+        cmds.optionVar(floatValue=(var, float(value[0])))
+        for channel in value[1:]:
+            cmds.optionVar(floatValueAppend=(var, float(channel)))
+    elif isinstance(DEFAULTS[key], float):
+        cmds.optionVar(floatValue=(var, float(value)))
+    else:
+        cmds.optionVar(intValue=(var, int(value)))
+
+
+# ---------------------------------------------------------------------------
+# Tiện ích chung
+# ---------------------------------------------------------------------------
+
+def _uuid(node):
+    return (cmds.ls(node, uuid=True) or [None])[0] if node else None
+
+
+def _from_uuid(uuid):
+    return (cmds.ls(uuid, long=True) or [None])[0] if uuid else None
+
+
+def curve_shape(transform):
+    shapes = cmds.listRelatives(transform, shapes=True, type='nurbsCurve',
+                                fullPath=True, noIntermediate=True) or []
+    return shapes[0] if shapes else None
+
+
+def guide_transform(node):
+    """Trả về transform (long name) nếu node là Guide hoặc shape của Guide, không thì None."""
+    if not node or not cmds.objExists(node):
+        return None
+    if cmds.objectType(node, isAType='shape'):
+        parents = cmds.listRelatives(node, parent=True, fullPath=True) or []
+        if not parents:
+            return None
+        node = parents[0]
+    if cmds.objectType(node) != 'transform':
+        return None
+    if not cmds.attributeQuery(GUIDE_ATTR, node=node, exists=True):
+        return None
+    if not cmds.getAttr(node + '.' + GUIDE_ATTR):
+        return None
+    return cmds.ls(node, long=True)[0]
+
+
+def all_guides():
+    return cmds.ls('*.' + GUIDE_ATTR, objectsOnly=True, long=True) or []
+
+
+def _no_undo(func):
+    """Chạy func mà không ghi vào undo."""
+    def wrapper(*args, **kwargs):
+        undo_state = cmds.undoInfo(query=True, state=True)
+        cmds.undoInfo(stateWithoutFlush=False)
+        try:
+            return func(*args, **kwargs)
+        finally:
+            cmds.undoInfo(stateWithoutFlush=undo_state)
+    wrapper.__name__ = func.__name__
+    wrapper.__doc__ = func.__doc__
+    return wrapper
+
+
+def _display_only(func):
+    """Chạy func mà không ghi vào undo và giữ nguyên trạng thái đã lưu của scene."""
+    def wrapper(*args, **kwargs):
+        undo_state = cmds.undoInfo(query=True, state=True)
+        modified = cmds.file(query=True, modified=True)
+        cmds.undoInfo(stateWithoutFlush=False)
+        try:
+            return func(*args, **kwargs)
+        finally:
+            cmds.undoInfo(stateWithoutFlush=undo_state)
+            if not modified:
+                cmds.file(modified=False)
+    wrapper.__name__ = func.__name__
+    wrapper.__doc__ = func.__doc__
+    return wrapper
+
+
+# ---------------------------------------------------------------------------
+# Độ đậm đường Guide
+# ---------------------------------------------------------------------------
+
+def _set_if_settable(plug, *values):
+    if cmds.getAttr(plug, settable=True):
+        cmds.setAttr(plug, *values)
+
+
+def style_guide_shape(shape):
+    """Đặt màu và độ dày đường Guide theo thiết lập.
+
+    Bản Maya cũ không có lineWidth hoặc màu RGB tự chọn thì bỏ qua phần đó.
+    """
+    _set_if_settable(shape + '.overrideEnabled', 1)
+    if cmds.attributeQuery('overrideRGBColors', node=shape, exists=True):
+        color = get_setting('guideColor')
+        _set_if_settable(shape + '.overrideRGBColors', 1)
+        _set_if_settable(shape + '.overrideColorRGB', color[0], color[1], color[2])
+    if cmds.attributeQuery('lineWidth', node=shape, exists=True):
+        _set_if_settable(shape + '.lineWidth', get_setting('width'))
+    # Tắt chế độ Guide: kiểu Reference (2) để viewport không chọn được, bật thì Normal (0)
+    _set_if_settable(shape + '.overrideDisplayType', 0 if editing_guides() else 2)
+
+
+def editing_guides():
+    """Chế độ Guide đang bật (chọn và chỉnh được Guide)."""
+    return bool(get_setting('editGuides'))
+
+
+def _guide_nodes():
+    """Tập tên đầy đủ của mọi transform Guide và shape của chúng."""
+    guides = all_guides()
+    nodes = set(guides)
+    if guides:
+        nodes.update(cmds.listRelatives(guides, shapes=True, fullPath=True) or [])
+    return nodes
+
+
+def _drop_guides_from_selection():
+    """Bỏ Guide ra khỏi vùng chọn và hilite (thoát chế độ Control Vertex của Guide)."""
+    nodes = _guide_nodes()
+    if not nodes:
+        return
+    selection = cmds.ls(selection=True, long=True) or []
+    keep = [item for item in selection if item.split('.')[0] not in nodes]
+    if len(keep) != len(selection):
+        if keep:
+            cmds.select(keep, replace=True)
+        else:
+            cmds.select(clear=True)
+    hilited = [n for n in cmds.ls(hilite=True, long=True) or [] if n in nodes]
+    if hilited:
+        cmds.hilite(hilited, unHilite=True)
+
+
+def _restyle_all_guides():
+    for guide in all_guides():
+        shape = curve_shape(guide)
+        if shape:
+            style_guide_shape(shape)
+
+
+@_no_undo
+def change_width(value):
+    """Lưu độ dày mới và áp ngay lên mọi Guide trong scene."""
+    set_setting('width', value)
+    _restyle_all_guides()
+
+
+@_no_undo
+def _apply_edit_mode():
+    _restyle_all_guides()
+    if not editing_guides():
+        _drop_guides_from_selection()
+
+
+def set_edit_guides(state):
+    """Bật/tắt chế độ Guide và áp ngay lên mọi Guide trong scene."""
+    set_setting('editGuides', int(bool(state)))
+    _apply_edit_mode()
+    update()
+
+
+@_no_undo
+def change_guide_color(color):
+    """Lưu màu mới và áp ngay lên mọi Guide trong scene."""
+    set_setting('guideColor', color)
+    _restyle_all_guides()
+
+
+# ---------------------------------------------------------------------------
+# Plugin vẽ chấm CV
+# ---------------------------------------------------------------------------
+
+def _plugin_path():
+    logic_dir = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(os.path.dirname(logic_dir), 'Plugins', PLUGIN_NAME + '.py')
+    return path.replace('\\', '/')
+
+
+def _plugin_loaded():
+    try:
+        return bool(cmds.pluginInfo(PLUGIN_NAME, query=True, loaded=True))
+    except RuntimeError:
+        return False
+
+
+def _load_plugin():
+    """Nạp plugin vẽ chấm nếu chưa nạp. Trả về False nếu không nạp được."""
+    if _plugin_loaded():
+        return True
+    path = _plugin_path()
+    if not os.path.isfile(path):
+        cmds.warning("Không tìm thấy plugin vẽ chấm CV: " + path)
+        return False
+    try:
+        cmds.loadPlugin(path, quiet=True)
+    except RuntimeError as error:
+        cmds.warning("Không nạp được plugin vẽ chấm CV: {0}".format(error))
+        return False
+    # Node phụ không lưu vào file nên scene không cần ghi "requires" plugin này
+    try:
+        cmds.pluginInfo(PLUGIN_NAME, edit=True, writeRequires=False)
+    except (RuntimeError, TypeError):
+        pass
+    return _plugin_loaded()
+
+
+def _reload_plugin():
+    """Gỡ plugin cũ để lần nạp sau dùng code mới (khi cập nhật tool mà chưa tắt Maya)."""
+    if not _plugin_loaded():
+        return
+    try:
+        cmds.unloadPlugin(PLUGIN_NAME, force=True)
+    except RuntimeError:
+        pass
+
+
+def _set_do_not_write(nodes):
+    """Đánh dấu node không được ghi vào file khi lưu scene."""
+    sel = om2.MSelectionList()
+    for node in nodes:
+        sel.add(node)
+    for i in range(sel.length()):
+        try:
+            om2.MFnDependencyNode(sel.getDependNode(i)).setDoNotWrite(True)
+        except (AttributeError, RuntimeError):
+            pass
+
+
+def _is_helper(item):
+    """item (node hoặc component) có phải node phụ vẽ chấm CV không."""
+    return HELPER_TAG in item.split('.')[0].split('|')[-1]
+
+
+def _style_node(shape):
+    cmds.setAttr(shape + '.dotSize', float(get_setting('dotSize')))
+    for key in ('dotColor', 'dotSelColor'):
+        color = get_setting(key)
+        cmds.setAttr(shape + '.' + key, color[0], color[1], color[2])
+
+
+def _cv_mode():
+    """Kiểu chọn hiện tại có phải Control Vertex không.
+
+    Chế độ Component (F8) dùng mặt nạ chọn chung; còn chuột phải chọn Control
+    Vertex trên một object thì Maya dùng mặt nạ riêng của chế độ object-component.
+    """
+    try:
+        if cmds.selectMode(query=True, component=True):
+            return bool(cmds.selectType(query=True, controlVertex=True))
+        return bool(cmds.selectType(query=True, objectComponent=True, controlVertex=True))
+    except (RuntimeError, TypeError):
+        return True
+
+
+def _dot_node():
+    """Shape mtGuideDots đang dùng, None nếu chưa có."""
+    shape = _from_uuid(_display['node'])
+    if shape:
+        return shape
+    _display['node'] = None
+    # Node còn sót lại từ lần chạy trước (ví dụ sau khi reload module)
+    if _plugin_loaded():
+        existing = cmds.ls(type=DOT_NODE_TYPE, long=True) or []
+        if existing:
+            _display['node'] = _uuid(existing[0])
+            return existing[0]
+    return None
+
+
+def _ensure_node():
+    shape = _dot_node()
+    if shape:
+        return shape
+    if not _load_plugin():
+        return None
+    transform = cmds.createNode('transform', name=HELPER_TAG, skipSelect=True)
+    shape = cmds.createNode(DOT_NODE_TYPE, name=HELPER_TAG + 'Shape', parent=transform,
+                            skipSelect=True)
+    shape = cmds.ls(shape, long=True)[0]
+    # Attribute này không có ở các bản Maya cũ
+    if cmds.attributeQuery('hiddenInOutliner', node=transform, exists=True):
+        cmds.setAttr(transform + '.hiddenInOutliner', 1)
+    _set_do_not_write([transform, shape])
+    _style_node(shape)
+    _display['node'] = _uuid(shape)
+    return shape
+
+
+def _delete_nodes():
+    """Xoá node vẽ chấm, kể cả node phụ của bản cũ (cube nhỏ, curveInfo) còn sót."""
+    _display['node'] = None
+    nodes = []
+    if _plugin_loaded():
+        for shape in cmds.ls(type=DOT_NODE_TYPE, long=True) or []:
+            nodes.extend(cmds.listRelatives(shape, parent=True, fullPath=True) or [shape])
+    nodes += cmds.ls('*' + HELPER_TAG + '*', long=True,
+                     type=['transform', 'curveInfo', 'polyCube']) or []
+    nodes = [n for n in set(nodes) if cmds.objExists(n)]
+    if nodes:
+        cmds.delete(nodes)
+
+
+# ---------------------------------------------------------------------------
+# Chấm CV
+# ---------------------------------------------------------------------------
+
+@_display_only
+def update(*_args):
+    """Giữ node vẽ chấm đúng theo thiết lập; chấm tự đọc vùng chọn khi viewport vẽ lại."""
+    if _display['paused']:
+        return
+    try:
+        # Lỡ quét chọn trúng node phụ thì bỏ nó ra khỏi vùng chọn
+        selection = cmds.ls(selection=True, long=True) or []
+        keep = [item for item in selection if not _is_helper(item)]
+        if len(keep) != len(selection):
+            if keep:
+                cmds.select(keep, replace=True)
+            else:
+                cmds.select(clear=True)
+        # Tắt chế độ Guide mà vẫn chọn được Guide (qua Outliner...) thì bỏ ra
+        if not editing_guides():
+            _drop_guides_from_selection()
+
+        show_dots = bool(get_setting('showDots'))
+        if show_dots or _display['brush_tool']:
+            shape = _ensure_node()
+            if shape:
+                cv_mode = _cv_mode()
+                if cmds.getAttr(shape + '.cvMode') != cv_mode:
+                    cmds.setAttr(shape + '.cvMode', cv_mode)
+                if (cmds.attributeQuery('drawDots', node=shape, exists=True)
+                        and cmds.getAttr(shape + '.drawDots') != show_dots):
+                    cmds.setAttr(shape + '.drawDots', show_dots)
+        elif _dot_node():
+            _delete_nodes()
+    except Exception as error:
+        cmds.warning("Lỗi hiển thị chấm CV của Guide: {0}".format(error))
+
+
+@_display_only
+def clear():
+    """Xoá node vẽ chấm CV."""
+    _delete_nodes()
+
+
+@_display_only
+def change_dot_size(value):
+    set_setting('dotSize', value)
+    shape = _dot_node()
+    if shape:
+        cmds.setAttr(shape + '.dotSize', float(value))
+
+
+@_display_only
+def change_dot_color(color):
+    """Màu chấm CV chưa chọn."""
+    set_setting('dotColor', color)
+    shape = _dot_node()
+    if shape:
+        _style_node(shape)
+
+
+@_display_only
+def change_dot_sel_color(color):
+    """Màu chấm CV đang chọn."""
+    set_setting('dotSelColor', color)
+    shape = _dot_node()
+    if shape:
+        _style_node(shape)
+
+
+@_display_only
+def _write_preview(guides):
+    shape = _dot_node()
+    if shape:
+        value = ' '.join(guides)
+        if cmds.getAttr(shape + '.previewGuides') != value:
+            cmds.setAttr(shape + '.previewGuides', value, type='string')
+
+
+def set_preview(guides):
+    """Hiện chấm ở mọi CV của các Guide đang rebuild (đường dẫn đầy đủ)."""
+    _display['preview'] += 1
+    _write_preview(list(guides or []))
+
+
+def _single_shot(delay_ms, func):
+    """Gọi func sau delay_ms mili giây; không có Qt thì gọi ngay. Trả về False nếu gọi ngay."""
+    try:
+        try:
+            from PySide6 import QtCore
+        except ImportError:
+            from PySide2 import QtCore
+    except ImportError:
+        func()
+        return False
+    QtCore.QTimer.singleShot(int(delay_ms), func)
+    return True
+
+
+def end_preview(delay_ms=PREVIEW_HOLD_MS):
+    """Tắt chấm xem trước sau delay_ms; nếu trong lúc chờ lại kéo slider thì bỏ qua."""
+    token = _display['preview']
+
+    def finish():
+        if _display['preview'] != token:
+            return
+        try:
+            _write_preview([])
+        except Exception:
+            # Node đã mất (mở scene khác...) thì thôi
+            pass
+
+    if delay_ms <= 0:
+        finish()
+    else:
+        _single_shot(delay_ms, finish)
+
+
+def capture_hilite_types():
+    """Kiểu chọn component đang bật trên object được hilite (chuột phải chọn Control Vertex...)."""
+    types = {}
+    for flag in _OCM_TYPES:
+        try:
+            types[flag] = bool(cmds.selectType(query=True, objectComponent=True, **{flag: True}))
+        except (RuntimeError, TypeError):
+            pass
+    return types
+
+
+def restore_hilite(nodes, types):
+    """Bật lại hilite và kiểu chọn component sau khi thay hình curve.
+
+    curve -replace làm Maya bỏ Guide khỏi hilite và tắt luôn kiểu chọn Control
+    Vertex, chỉ bật lại hilite thì Guide vẫn không hiện CV.
+    """
+    nodes = [n for n in nodes or [] if cmds.objExists(n)]
+    if not nodes:
+        return
+    current = cmds.ls(hilite=True, long=True) or []
+    missing = [n for n in nodes if n not in current]
+    if missing:
+        cmds.hilite(missing)
+    if not any(types.values()):
+        return
+    lost = [flag for flag, on in types.items()
+            if on and not cmds.selectType(query=True, objectComponent=True, **{flag: True})]
+    if lost:
+        cmds.selectType(objectComponent=True, allComponents=False)
+        for flag, on in types.items():
+            if on:
+                cmds.selectType(objectComponent=True, **{flag: True})
+
+
+def remember_rebuild_hilite(nodes, types=None):
+    _display['rebuild_hilite'] = list(nodes or [])
+    _display['rebuild_types'] = dict(types or {})
+
+
+@_no_undo
+def _restore_rebuild_hilite(done_name):
+    """Undo/redo một lần rebuild làm Guide rơi khỏi chế độ Control Vertex: bật lại.
+
+    done_name: tên thao tác vừa được undo (redoName) hoặc vừa được redo (undoName).
+    Không ghi vào undo, nếu không Maya sẽ xoá hết danh sách redo.
+    """
+    if done_name != REBUILD_CHUNK:
+        return
+    restore_hilite(_display['rebuild_hilite'], _display['rebuild_types'])
+
+
+def _undo_job(*_args):
+    _restore_rebuild_hilite(cmds.undoInfo(query=True, redoName=True))
+    update()
+
+
+def _redo_job(*_args):
+    _restore_rebuild_hilite(cmds.undoInfo(query=True, undoName=True))
+    update()
+
+
+def set_show_dots(state):
+    set_setting('showDots', int(bool(state)))
+    update()
+
+
+# ---------------------------------------------------------------------------
+# Vòng brush của Grab Guide
+# ---------------------------------------------------------------------------
+
+def _brush_module():
+    """Module dùng chung với plugin (plugin tạo trước hay sau đều được)."""
+    import sys
+    import types
+    module = sys.modules.get(BRUSH_STATE_KEY)
+    if module is None:
+        module = types.ModuleType(str(BRUSH_STATE_KEY))
+        module.brush = None
+        sys.modules[BRUSH_STATE_KEY] = module
+    return module
+
+
+def _refresh_view(view, force=False):
+    """Vẽ lại viewport.
+
+    force=False: hẹn vẽ lại khi Maya rảnh (dùng khi di chuột, không chặn chờ).
+    force=True: vẽ lại ngay. Đang giữ chuột kéo trong draggerContext thì Maya
+    không rảnh, chỉ hẹn thì phải tới lúc thả chuột viewport mới vẽ lại.
+    """
+    if view is None:
+        return
+    if not force:
+        try:
+            view.scheduleRefresh()
+            return
+        except AttributeError:
+            # Bản Maya cũ không có scheduleRefresh
+            pass
+    try:
+        view.refresh(False, True)
+    except RuntimeError:
+        pass
+
+
+def show_brush(camera, x, y, radius, view=None, force=False, label=None):
+    """Vẽ vòng brush tâm (x, y) pixel, bán kính radius pixel trong viewport của camera.
+
+    label: chữ hiện cạnh vòng brush (ví dụ bán kính khi đang đổi cỡ), None thì không hiện.
+    """
+    _brush_module().brush = {'camera': camera, 'x': float(x), 'y': float(y),
+                             'radius': float(radius), 'color': BRUSH_COLOR,
+                             'label': label}
+    _refresh_view(view, force)
+
+
+def hide_brush(view=None):
+    module = _brush_module()
+    if module.brush is None:
+        return
+    module.brush = None
+    if view is None:
+        try:
+            import maya.api.OpenMayaUI as omui2
+            view = omui2.M3dView.active3dView()
+        except RuntimeError:
+            view = None
+    _refresh_view(view)
+
+
+def set_brush_tool(state):
+    """Vào/ra công cụ Grab Guide: giữ hoặc bỏ node vẽ vòng brush."""
+    _display['brush_tool'] = bool(state)
+    if not state:
+        hide_brush()
+    update()
+
+
+def pause(state):
+    """Tạm dừng cập nhật (khi rebuild hàng loạt), bỏ tạm dừng thì cập nhật lại ngay."""
+    _display['paused'] = bool(state)
+    if not state:
+        update()
+
+
+# ---------------------------------------------------------------------------
+# Theo dõi vùng chọn
+# ---------------------------------------------------------------------------
+
+@_display_only
+def _after_open(*_args):
+    # Scene lưu kiểu hiển thị của Guide theo lúc lưu, áp lại theo chế độ Guide hiện tại
+    _restyle_all_guides()
+
+
+def _before_save(*_args):
+    # Gỡ node phụ trước khi lưu cho chắc, dù nó đã được đánh dấu không lưu
+    clear()
+
+
+def stop():
+    for job in _display['jobs']:
+        if cmds.scriptJob(exists=job):
+            cmds.scriptJob(kill=job, force=True)
+    _display['jobs'] = []
+    for callback in _display['callbacks']:
+        try:
+            om2.MMessage.removeCallback(callback)
+        except RuntimeError:
+            pass
+    _display['callbacks'] = []
+    clear()
+
+
+def ensure_started():
+    """Bật theo dõi vùng chọn nếu chưa bật."""
+    if not any(cmds.scriptJob(exists=job) for job in _display['jobs']):
+        start()
+    else:
+        update()
+
+
+def start():
+    """Bật theo dõi vùng chọn, chạy suốt phiên Maya kể cả khi đóng cửa sổ tool.
+
+    Mỗi lần mở cửa sổ tool, plugin được nạp lại để dùng code mới nhất.
+    """
+    stop()
+    _reload_plugin()
+    _display['paused'] = False
+    # Vùng chọn hoặc kiểu chọn (Object, Component, Control Vertex...) đổi thì cập nhật
+    _display['jobs'] = []
+    for event in ('SelectionChanged', 'SelectModeChanged', 'SelectTypeChanged'):
+        try:
+            _display['jobs'].append(cmds.scriptJob(event=(event, update)))
+        except RuntimeError:
+            # Bản Maya không có event này
+            pass
+    _display['jobs'].append(cmds.scriptJob(event=('Undo', _undo_job)))
+    _display['jobs'].append(cmds.scriptJob(event=('Redo', _redo_job)))
+    msg = om2.MSceneMessage
+    _display['callbacks'] = [
+        msg.addCallback(msg.kBeforeSave, _before_save),
+        msg.addCallback(msg.kAfterSave, lambda *_: update()),
+        msg.addCallback(msg.kAfterOpen, _after_open),
+    ]
+    update()

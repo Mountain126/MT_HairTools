@@ -39,10 +39,67 @@ def snap_cv0(*args, **kwargs):
     return logic.snap_cv0(*args, **kwargs)
 
 def set_guides(*args, **kwargs):
-    return logic.set_guides(*args, **kwargs)
+    result = logic.set_guides(*args, **kwargs)
+    update_guide_mode_button()
+    return result
 
 def create_guide(*args, **kwargs):
-    return logic.create_guide()
+    result = logic.create_guide()
+    update_guide_mode_button()
+    return result
+
+def grab_guide(*args, **kwargs):
+    result = logic.grab_guide()
+    update_guide_mode_button()
+    return result
+
+def update_guide_mode_button():
+    """Nút chế độ Guide: hiện trạng thái bật/tắt bằng chữ và màu."""
+    if not cmds.button('mt_guide_mode_btn', exists=True):
+        return
+    if logic.guide_edit_mode():
+        cmds.button('mt_guide_mode_btn', edit=True, label="Guide Mode: ON", bgc=color01(70, 160, 90))
+    else:
+        cmds.button('mt_guide_mode_btn', edit=True, label="Guide Mode: OFF", bgc=color01(93, 93, 93))
+
+def toggle_guide_mode(*args):
+    logic.set_guide_edit_mode(not logic.guide_edit_mode())
+    update_guide_mode_button()
+
+def refresh_guide_cvs_slider(*args):
+    """Đưa slider Guide CVs về số CV của Guide đang chọn."""
+    if not cmds.intSliderGrp('mt_guide_cvs', exists=True):
+        return
+    try:
+        count = logic.selected_guide_cv_count()
+    except Exception:
+        return
+    if count:
+        cmds.intSliderGrp('mt_guide_cvs', edit=True, value=count)
+
+def update_guide_dot_controls():
+    """Tắt hiển thị chấm thì làm mờ ô cỡ chấm và 2 ô màu chấm."""
+    if not cmds.checkBox('mt_guide_show_dots', exists=True):
+        return
+    on = cmds.checkBox('mt_guide_show_dots', query=True, value=True)
+    if cmds.floatSliderGrp('mt_guide_dot', exists=True):
+        cmds.floatSliderGrp('mt_guide_dot', edit=True, enable=on)
+    for name in ('mt_guide_dot_color', 'mt_guide_dot_sel_color'):
+        if cmds.colorSliderGrp(name, exists=True):
+            cmds.colorSliderGrp(name, edit=True, enable=on)
+
+def toggle_guide_dots(state, *args):
+    logic.set_guide_show_dots(state)
+    update_guide_dot_controls()
+
+def apply_guide_dot_color(*args):
+    logic.change_guide_dot_color(cmds.colorSliderGrp('mt_guide_dot_color', query=True, rgb=True))
+
+def apply_guide_dot_sel_color(*args):
+    logic.change_guide_dot_sel_color(cmds.colorSliderGrp('mt_guide_dot_sel_color', query=True, rgb=True))
+
+def apply_guide_color(*args):
+    logic.change_guide_color(cmds.colorSliderGrp('mt_guide_color', query=True, rgb=True))
 
 def clear_guides(*args, **kwargs):
     return logic.clear_guides(*args, **kwargs)
@@ -184,17 +241,67 @@ def show_ui():
     
     cmds.text(label="Sau khi Set Proxy, bấm Create Guide rồi click lên Proxy để cắm Guide", align="left", font="boldLabelFont")
 
-    cmds.floatSliderGrp('mt_guide_len', label='Guide Length   ', field=True, minValue=0.1, maxValue=50.0, fieldMaxValue=1000.0, value=5.0, step=0.1, columnWidth3=(85, 45, 150))
-    cmds.intSliderGrp('mt_guide_cvs', label='Guide CVs      ', field=True, minValue=2, maxValue=12, value=5, step=1, columnWidth3=(85, 45, 150))
+    cmds.intSliderGrp('mt_guide_cvs', label='Guide CVs      ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=5, step=1, columnWidth3=(85, 45, 150),
+                      annotation="Không chọn Guide: số CV của Guide sẽ cắm mới\nĐang chọn Guide: kéo để rebuild Guide ngay",
+                      dragCommand=lambda v: logic.rebuild_guides_drag(v),
+                      changeCommand=lambda v: logic.rebuild_guides_change(v))
     
-    cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
+    cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
     create_guide_btn = cmds.button(label="Create Guide", h=btn_H, bgc=color01(238, 137, 38), annotation="Bấm rồi click lên bề mặt Proxy để cắm Guide\nKéo chuột để dời Guide, Ctrl+Click để xoá\nChuột phải: biến Curve đang chọn thành Guide", command=lambda _: create_guide())
     cmds.popupMenu(button=3, parent=create_guide_btn)
     cmds.menuItem(label="Set Selected Curves as Guides", command=lambda _: set_guides())
     cmds.setParent('..', menu=True)
-    cmds.button(label="Clear Guides", h=btn_H,annotation="Loại bỏ đường Curve để nó\nkhông còn là Guide nữa", command=lambda _: clear_guides())
+    cmds.button(label="Grab Guide", h=btn_H, bgc=color01(57, 146, 255),
+                annotation="Uốn dáng Guide bằng brush (giống Grab của Sculpt)\nKéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc Guide giữ nguyên trên Proxy\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
+                command=lambda _: grab_guide())
+    guide_mode_btn = cmds.button('mt_guide_mode_btn', label="Guide Mode: ON", h=btn_H,
+                                 annotation="Bật: chọn và chỉnh được Guide\nTắt: Guide chuyển màu xám, không chọn hay chỉnh được, tránh chọn nhầm\nChuột phải: Clear Guides (bỏ thẻ Guide của mọi Guide)",
+                                 command=toggle_guide_mode)
+    cmds.popupMenu(button=3, parent=guide_mode_btn)
+    cmds.menuItem(label="Clear Guides (bỏ thẻ Guide của mọi Guide)", command=lambda _: clear_guides())
     cmds.setParent('..')
-    cmds.text(label="Click: cắm Guide - Kéo: dời Guide - Ctrl+Click: xoá - Q: thoát", align="left", font="obliqueLabelFont")
+    cmds.text(label="Create Guide: click cắm Guide - kéo: dời Guide - Ctrl+Click: xoá\nGrab Guide: kéo để uốn Guide - giữ B + kéo ngang: cỡ brush\nQ: thoát", align="left", font="obliqueLabelFont")
+
+    # Thiết lập của Grab Guide (lưu bằng optionVar)
+    cmds.floatSliderGrp('mt_grab_radius', label='Grab Radius    ', field=True, minValue=10.0, maxValue=300.0, fieldMinValue=5.0, fieldMaxValue=1000.0, precision=0, value=logic.get_guide_display_setting('grabRadius'), columnWidth3=(85, 45, 150),
+                        annotation="Bán kính vòng brush của Grab Guide (pixel)\nKhi đang Grab: giữ B rồi kéo chuột trái sang ngang để đổi nhanh",
+                        dragCommand=lambda v: logic.change_grab_radius(v),
+                        changeCommand=lambda v: logic.change_grab_radius(v))
+    cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
+    cmds.checkBox('mt_grab_keep_length', label="Giữ độ dài Guide", value=bool(logic.get_guide_display_setting('grabKeepLength')),
+                  annotation="Grab Guide chỉ uốn Guide, không làm Guide dài ra hay ngắn lại",
+                  changeCommand=lambda v: logic.set_grab_option('grabKeepLength', v))
+    cmds.checkBox('mt_grab_collide', label="Không đâm vào Proxy", value=bool(logic.get_guide_display_setting('grabCollide')),
+                  annotation="CV bị kéo chìm vào Proxy được đẩy ra ngoài bề mặt",
+                  changeCommand=lambda v: logic.set_grab_option('grabCollide', v))
+    cmds.setParent('..')
+
+    # Hiển thị Guide: màu, độ đậm đường và chấm CV (lưu bằng optionVar, giữ qua các lần mở Maya)
+    cmds.colorSliderGrp('mt_guide_color', label='Guide Color    ', rgb=logic.get_guide_display_setting('guideColor'), columnWidth3=(85, 45, 150),
+                        annotation="Màu đường Guide, áp lên mọi Guide trong scene",
+                        dragCommand=apply_guide_color,
+                        changeCommand=apply_guide_color)
+    cmds.floatSliderGrp('mt_guide_width', label='Guide Width    ', field=True, minValue=1.0, maxValue=10.0, fieldMaxValue=50.0, precision=1, value=logic.get_guide_display_setting('width'), columnWidth3=(85, 45, 150),
+                        annotation="Độ dày đường Guide, áp lên mọi Guide trong scene",
+                        dragCommand=lambda v: logic.change_guide_width(v),
+                        changeCommand=lambda v: logic.change_guide_width(v))
+    cmds.checkBox('mt_guide_show_dots', label="Hiện chấm CV to khi chỉnh CV của Guide", value=bool(logic.get_guide_display_setting('showDots')),
+                  annotation="Chuyển Guide sang Control Vertex (chuột phải hoặc F8) thì mọi CV hiện chấm to\nCV đang chọn đổi sang màu Selected CV\nChọn cả đường Guide ở chế độ Object thì không hiện",
+                  changeCommand=toggle_guide_dots)
+    cmds.floatSliderGrp('mt_guide_dot', label='CV Dot Size    ', field=True, minValue=2.0, maxValue=30.0, fieldMaxValue=100.0, precision=0, value=logic.get_guide_display_setting('dotSize'), columnWidth3=(85, 45, 150),
+                        annotation="Cỡ chấm CV, tính bằng pixel",
+                        dragCommand=lambda v: logic.change_guide_dot_size(v),
+                        changeCommand=lambda v: logic.change_guide_dot_size(v))
+    cmds.colorSliderGrp('mt_guide_dot_color', label='CV Color       ', rgb=logic.get_guide_display_setting('dotColor'), columnWidth3=(85, 45, 150),
+                        annotation="Màu chấm của CV chưa chọn",
+                        dragCommand=apply_guide_dot_color,
+                        changeCommand=apply_guide_dot_color)
+    cmds.colorSliderGrp('mt_guide_dot_sel_color', label='Selected CV    ', rgb=logic.get_guide_display_setting('dotSelColor'), columnWidth3=(85, 45, 150),
+                        annotation="Màu chấm của CV đang chọn",
+                        dragCommand=apply_guide_dot_sel_color,
+                        changeCommand=apply_guide_dot_sel_color)
+    update_guide_dot_controls()
+    update_guide_mode_button()
     
     cmds.separator(h=2, style='in')
     cmds.text(label="Chọn các mặt (Faces) trên Mesh Proxy để tạo Curve\nCác đường Curve sinh ra sẽ định hướng theo Guide", align="left", font="boldLabelFont")
@@ -242,5 +349,12 @@ def show_ui():
     
     cmds.setParent('..')
     
+    # Chọn Guide (hoặc undo/redo) thì slider Guide CVs hiện số CV của Guide đó
+    cmds.scriptJob(event=("SelectionChanged", refresh_guide_cvs_slider), parent=window)
+    # Undo/redo: chờ guide_display bật lại chế độ Control Vertex xong rồi mới đọc số CV
+    for event in ("Undo", "Redo"):
+        cmds.scriptJob(event=(event, lambda: cmds.evalDeferred(refresh_guide_cvs_slider)), parent=window)
+
     cmds.showWindow(window)
     update_proxy_ui_display()
+    logic.start_guide_display()

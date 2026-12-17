@@ -6,6 +6,8 @@
 - Click vào gốc Guide có sẵn rồi kéo: dời Guide đó.
 - Ctrl+Click vào gốc Guide: xoá Guide.
 - Q (hoặc chọn tool khác): thoát.
+
+Ngoài ra có rebuild Guide đang chọn về số CV mới (kéo slider Guide CVs).
 """
 from __future__ import unicode_literals
 
@@ -13,12 +15,16 @@ import maya.cmds as cmds
 import maya.api.OpenMaya as om2
 import maya.api.OpenMayaUI as omui2
 
+from SourceCode.Logic import guide_display
+
 
 CONTEXT_NAME = 'MT_CreateGuideCtx'
 GUIDE_GROUP = 'MT_HairGuides_GRP'
 PICK_RADIUS_PX = 15
 DEFAULT_LENGTH = 5.0
 DEFAULT_CVS = 5
+# Guide là curve degree 3 nên cần ít nhất 4 CV
+MIN_CVS = 4
 
 # Khoảng cách lùi điểm bắn tia với camera orthographic (camera ortho không có điểm mắt)
 ORTHO_RAY_BACK = 1.0e5
@@ -39,37 +45,71 @@ _state = {
 # ---------------------------------------------------------------------------
 
 def mark_as_guide(transform):
-    """Thêm thẻ Guide và tô đỏ shape của curve."""
+    """Thêm thẻ Guide, tô màu và làm đậm shape của curve theo thiết lập."""
     if not cmds.attributeQuery("isHairFlowGuide", node=transform, exists=True):
         cmds.addAttr(transform, longName="isHairFlowGuide", attributeType='bool')
     cmds.setAttr(transform + ".isHairFlowGuide", True)
 
     shapes = cmds.listRelatives(transform, shapes=True, type='nurbsCurve', fullPath=True) or []
     for shape in shapes:
-        cmds.setAttr(shape + ".overrideEnabled", 1)
-        cmds.setAttr(shape + ".overrideRGBColors", 1)
-        cmds.setAttr(shape + ".overrideColorRGB", 1.0, 0.0, 0.0)
-        try:
-            # Bản Maya cũ không có attr lineWidth
-            cmds.setAttr(shape + '.lineWidth', 2)
-        except Exception:
-            pass
+        guide_display.style_guide_shape(shape)
 
 
-def get_guide_settings():
-    """Đọc độ dài và số CV của Guide từ giao diện, không có giao diện thì dùng mặc định."""
-    length = DEFAULT_LENGTH
+def get_guide_cvs():
+    """Đọc số CV của Guide mới từ giao diện, không có giao diện thì dùng mặc định."""
     cvs = DEFAULT_CVS
-    if cmds.floatSliderGrp('mt_guide_len', exists=True):
-        length = cmds.floatSliderGrp('mt_guide_len', q=True, v=True)
     if cmds.intSliderGrp('mt_guide_cvs', exists=True):
         cvs = cmds.intSliderGrp('mt_guide_cvs', q=True, v=True)
-    return max(length, 0.001), max(int(cvs), 2)
+    return max(int(cvs), MIN_CVS)
 
 
-def _get_mesh_fn():
-    """Tạo MFnMesh từ Proxy Mesh hiện tại, không có Proxy thì trả về None."""
+def _curve_length(shape):
+    try:
+        sel = om2.MSelectionList()
+        sel.add(shape)
+        return om2.MFnNurbsCurve(sel.getDagPath(0)).length()
+    except Exception:
+        return 0.0
+
+
+def get_new_guide_length(root):
+    """Độ dài cho Guide mới cắm tại root.
+
+    Lấy theo Guide có sẵn có gốc gần root nhất, để Guide mới cùng cỡ với vùng
+    xung quanh. Chưa có Guide nào thì lấy 15% đường chéo bounding box của Proxy.
+    """
+    nearest_length = None
+    nearest_distance = None
+    for guide in guide_display.all_guides():
+        shape = _curve_shape(guide)
+        if not shape:
+            continue
+        p = cmds.xform(shape + '.cv[0]', q=True, ws=True, t=True)
+        distance = root.distanceTo(om2.MPoint(p[0], p[1], p[2]))
+        if nearest_distance is None or distance < nearest_distance:
+            length = _curve_length(shape)
+            if length > 1e-4:
+                nearest_distance = distance
+                nearest_length = length
+    if nearest_length is not None:
+        return nearest_length
+
     getter = _state.get('get_proxy_mesh')
+    proxy_shape = getter() if getter else None
+    if proxy_shape:
+        box = cmds.exactWorldBoundingBox(proxy_shape)
+        diagonal = om2.MPoint(box[0], box[1], box[2]).distanceTo(om2.MPoint(box[3], box[4], box[5]))
+        if diagonal > 1e-4:
+            return diagonal * 0.15
+    return DEFAULT_LENGTH
+
+
+def _get_mesh_fn(getter=None):
+    """Tạo MFnMesh từ Proxy Mesh hiện tại, không có Proxy thì trả về None.
+
+    getter: hàm trả về shape của Proxy; bỏ trống thì dùng hàm đã nhận ở start_tool.
+    """
+    getter = getter or _state.get('get_proxy_mesh')
     proxy_shape = getter() if getter else None
     if not proxy_shape:
         return None
@@ -211,9 +251,11 @@ def _build_straight_points(root, normal, length, cvs):
 
 
 def _create_guide(root, normal):
-    length, cvs = get_guide_settings()
+    # Tính độ dài trước khi tạo curve để Guide mới không tự lấy chính nó làm Guide gần nhất
+    length = get_new_guide_length(root)
+    cvs = get_guide_cvs()
     points = _build_straight_points(root, normal, length, cvs)
-    crv = cmds.curve(d=3 if cvs >= 4 else 1, p=points, name='hairGuide#')
+    crv = cmds.curve(d=3, p=points, name='hairGuide#')
 
     if cmds.objExists(GUIDE_GROUP):
         group = GUIDE_GROUP
@@ -365,6 +407,7 @@ def start_tool(get_proxy_mesh):
         name=CONTEXT_NAME,
     )
     cmds.setToolTo(CONTEXT_NAME)
+    guide_display.ensure_started()
     try:
         cmds.inViewMessage(
             assistMessage=u"Click lên Proxy để cắm Guide - kéo để dời - Ctrl+Click để xoá - Q để thoát",
@@ -373,3 +416,186 @@ def start_tool(get_proxy_mesh):
         )
     except Exception:
         pass
+
+
+def is_tool_active():
+    """True nếu Maya đang ở lệnh Create Guide."""
+    try:
+        return cmds.currentCtx() == CONTEXT_NAME
+    except RuntimeError:
+        return False
+
+
+def exit_tool():
+    """Thoát lệnh Create Guide, trở về tool Select (giống bấm Q). Trả về True nếu đã thoát."""
+    if not is_tool_active():
+        return False
+    # setToolTo gọi finalize của context nên bước undo đang mở được đóng lại
+    cmds.setToolTo('selectSuperContext')
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Rebuild Guide
+# ---------------------------------------------------------------------------
+
+# sources: {long name Guide: dữ liệu curve_data() chụp lúc bắt đầu kéo slider}
+_rebuild = globals().get('_rebuild', {'sources': None})
+
+
+def selected_guides():
+    """Các Guide đang chọn: chọn transform, shape, CV của Guide, chọn group chứa Guide,
+    hoặc Guide đang ở chế độ Control Vertex (nằm trong hilite list) dù chưa chọn CV nào.
+
+    Tắt chế độ Guide thì không có Guide nào được tính là đang chọn (không chỉnh được).
+    """
+    if not guide_display.editing_guides():
+        return []
+    selection = cmds.ls(selection=True, long=True, objectsOnly=True) or []
+    for node in cmds.ls(hilite=True, long=True) or []:
+        if node not in selection:
+            selection.append(node)
+    if not selection:
+        return []
+    nodes = list(selection)
+    nodes += cmds.listRelatives(selection, allDescendents=True, fullPath=True,
+                                type='transform') or []
+    result = []
+    for node in nodes:
+        guide = guide_display.guide_transform(node)
+        if guide and guide not in result:
+            result.append(guide)
+    return result
+
+
+def curve_data(guide):
+    """Đọc CV (object space), knot và degree của Guide; curve khép kín thì trả về None."""
+    shape = _curve_shape(guide)
+    if not shape:
+        return None
+    sel = om2.MSelectionList()
+    sel.add(shape)
+    fn = om2.MFnNurbsCurve(sel.getDagPath(0))
+    if fn.form != om2.MFnNurbsCurve.kOpen:
+        return None
+    cvs = [(p.x, p.y, p.z) for p in fn.cvPositions(om2.MSpace.kObject)]
+    return cvs, list(fn.knots()), fn.degree
+
+
+def cv_count(guide):
+    shape = _curve_shape(guide)
+    if not shape:
+        return None
+    return len(cmds.ls(shape + '.cv[*]', flatten=True) or [])
+
+
+def rebuild_guide(guide, count, source=None):
+    """Rebuild Guide về đúng count CV (degree 3), giữ nguyên gốc và ngọn.
+
+    Luôn rebuild từ source (bản gốc chụp lúc bắt đầu kéo slider) nên kéo qua lại
+    không làm Guide méo dần, kéo về đúng số CV ban đầu thì Guide trở lại như cũ.
+    Shape được thay hình dạng tại chỗ (curve -replace) nên thẻ Guide, màu và độ
+    dày vẫn giữ nguyên.
+    """
+    source = source or curve_data(guide)
+    if not source:
+        return False
+    cvs, knots, degree = source
+    count = max(MIN_CVS, int(count))
+    if count == len(cvs):
+        new_cvs, new_knots, new_degree = cvs, knots, degree
+    else:
+        # Dựng curve tạm từ bản gốc rồi rebuild nó, không đụng vào Guide thật
+        temp = cmds.curve(point=cvs, knot=knots, degree=degree)
+        try:
+            cmds.rebuildCurve(temp, constructionHistory=False, replaceOriginal=True,
+                              rebuildType=0, endKnots=1, keepRange=0,
+                              keepEndPoints=True, keepTangents=False,
+                              keepControlPoints=False, spans=count - 3, degree=3)
+            result = curve_data(temp)
+        finally:
+            cmds.delete(temp)
+        if not result:
+            return False
+        new_cvs, new_knots, new_degree = result
+    cmds.curve(guide, replace=True, point=new_cvs, knot=new_knots, degree=new_degree)
+    return True
+
+
+def _restore_selection(selection, guides):
+    """Chọn lại như cũ; CV đã chọn có thể không còn sau khi đổi số CV thì chọn Guide."""
+    try:
+        if selection:
+            cmds.select(selection, replace=True)
+        else:
+            cmds.select(clear=True)
+    except (RuntimeError, ValueError):
+        existing = [g for g in guides if cmds.objExists(g)]
+        if existing:
+            cmds.select(existing, replace=True)
+        else:
+            cmds.select(clear=True)
+
+
+def rebuild_guides(sources, count):
+    """Rebuild nhiều Guide từ dữ liệu gốc và giữ nguyên vùng chọn."""
+    selection = cmds.ls(selection=True, long=True) or []
+    # Guide đang ở chế độ Control Vertex: thay hình curve làm mất hilite và kiểu chọn
+    # Control Vertex, phải bật lại cả hai
+    hilite = cmds.ls(hilite=True, long=True) or []
+    hilite_types = guide_display.capture_hilite_types() if hilite else {}
+    guide_display.pause(True)
+    try:
+        for guide, data in (sources or {}).items():
+            if cmds.objExists(guide):
+                rebuild_guide(guide, count, data)
+        _restore_selection(selection, list((sources or {}).keys()))
+        guide_display.restore_hilite(hilite, hilite_types)
+    finally:
+        guide_display.pause(False)
+
+
+def is_rebuilding():
+    return _rebuild['sources'] is not None
+
+
+def _begin_rebuild():
+    """Chụp dữ liệu gốc của các Guide đang chọn, mở undo chunk. False nếu không chọn Guide nào."""
+    if _rebuild['sources'] is not None:
+        return True
+    sources = {}
+    for guide in selected_guides():
+        data = curve_data(guide)
+        if data:
+            sources[guide] = data
+    if not sources:
+        return False
+    # Guide đang ở chế độ Control Vertex: nhớ lại để undo/redo bật lại chế độ này
+    hilite = cmds.ls(hilite=True, long=True) or []
+    guide_display.remember_rebuild_hilite(
+        [g for g in sources if g in hilite],
+        guide_display.capture_hilite_types() if hilite else {})
+    cmds.undoInfo(openChunk=True, chunkName=guide_display.REBUILD_CHUNK)
+    _rebuild['sources'] = sources
+    return True
+
+
+def rebuild_drag(value):
+    """Đang kéo slider Guide CVs: rebuild ngay các Guide đang chọn và hiện chấm ở mọi CV."""
+    if _begin_rebuild():
+        rebuild_guides(_rebuild['sources'], value)
+        guide_display.set_preview(_rebuild['sources'].keys())
+
+
+def rebuild_change(value):
+    """Thả slider (hoặc gõ số): rebuild lần cuối rồi đóng undo chunk."""
+    if not _begin_rebuild():
+        return
+    try:
+        rebuild_guides(_rebuild['sources'], value)
+        # Gõ số vào ô thì không qua rebuild_drag, nên bật chấm ở đây rồi hẹn giờ tắt
+        guide_display.set_preview(_rebuild['sources'].keys())
+    finally:
+        _rebuild['sources'] = None
+        cmds.undoInfo(closeChunk=True)
+    guide_display.end_preview()

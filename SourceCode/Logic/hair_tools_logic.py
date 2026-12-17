@@ -10,11 +10,18 @@ if sys.version_info[0] < 3:
     reload(MT_FlipCurves)
 else:
     __import__('importlib').reload(MT_FlipCurves)
+# Reload theo thứ tự phụ thuộc: guide_tool dùng guide_display, guide_grab dùng cả hai
+from SourceCode.Logic import guide_display
 from SourceCode.Logic import guide_tool
+from SourceCode.Logic import guide_grab
 if sys.version_info[0] < 3:
+    reload(guide_display)
     reload(guide_tool)
+    reload(guide_grab)
 else:
+    __import__('importlib').reload(guide_display)
     __import__('importlib').reload(guide_tool)
+    __import__('importlib').reload(guide_grab)
 
 # ==========================================
 # CÁC HÀM TOÁN HỌC & TIỆN ÍCH BỔ TRỢ
@@ -214,9 +221,16 @@ def snap_cv0():
         
     om2.MGlobal.displayInfo(u"Đã Snap điểm gốc cho {} curve(s).".format(len(unique_pairs)))
 
+def _ensure_guide_edit_mode():
+    """Tạo hoặc đặt Guide mới thì tự bật chế độ Guide (đang tắt thì Guide mới không chọn được)."""
+    if not guide_display.editing_guides():
+        guide_display.set_edit_guides(True)
+        om2.MGlobal.displayInfo(u"Đã bật chế độ Guide.")
+
 def set_guides():
     raw_sel = cmds.ls(selection=True, long=True)
     if not raw_sel: return cmds.warning(u"Hãy chọn các curve làm Guide.")
+    _ensure_guide_edit_mode()
     count = 0
     all_nodes = cmds.listRelatives(raw_sel, allDescendents=True, fullPath=True) or []
     all_nodes.extend(raw_sel)
@@ -228,13 +242,79 @@ def set_guides():
     om2.MGlobal.displayInfo(u"Đã thiết lập {} Guides.".format(count))
 
 def create_guide():
+    _ensure_guide_edit_mode()
     guide_tool.start_tool(get_proxy_mesh)
+
+def grab_guide():
+    _ensure_guide_edit_mode()
+    guide_grab.start_tool(get_proxy_mesh)
+
+def change_grab_radius(value):
+    guide_grab.set_radius(value)
+
+def set_grab_option(key, state):
+    """key: 'grabKeepLength' hoặc 'grabCollide'."""
+    guide_display.set_setting(key, int(bool(state)))
+
+def set_guide_edit_mode(state):
+    # Tắt chế độ Guide thì thoát luôn Create Guide và Grab Guide, không cho chỉnh Guide
+    if not state:
+        if guide_tool.exit_tool():
+            om2.MGlobal.displayInfo(u"Đã thoát Create Guide.")
+        if guide_grab.exit_tool():
+            om2.MGlobal.displayInfo(u"Đã thoát Grab Guide.")
+    guide_display.set_edit_guides(state)
+
+def guide_edit_mode():
+    return guide_display.editing_guides()
+
+def rebuild_guides_drag(value):
+    guide_tool.rebuild_drag(value)
+
+def rebuild_guides_change(value):
+    guide_tool.rebuild_change(value)
+
+def selected_guide_cv_count():
+    """Số CV của Guide chọn sau cùng; không chọn Guide nào hoặc đang kéo rebuild thì None."""
+    if guide_tool.is_rebuilding():
+        return None
+    guides = guide_tool.selected_guides()
+    return guide_tool.cv_count(guides[-1]) if guides else None
+
+def change_guide_width(value):
+    guide_display.change_width(value)
+
+def change_guide_dot_size(value):
+    guide_display.change_dot_size(value)
+
+def change_guide_dot_color(color):
+    guide_display.change_dot_color(color)
+
+def change_guide_dot_sel_color(color):
+    guide_display.change_dot_sel_color(color)
+
+def change_guide_color(color):
+    guide_display.change_guide_color(color)
+
+def set_guide_show_dots(state):
+    guide_display.set_show_dots(state)
+
+def get_guide_display_setting(key):
+    return guide_display.get_setting(key)
+
+def start_guide_display():
+    guide_display.start()
 
 def clear_guides():
     for g in cmds.ls('*.isHairFlowGuide', objectsOnly=True):
         shapes = cmds.listRelatives(g, shapes=True, type='nurbsCurve', fullPath=True)
-        if shapes: cmds.setAttr(shapes[0] + ".overrideEnabled", 0)
+        if shapes:
+            cmds.setAttr(shapes[0] + ".overrideEnabled", 0)
+            # Trả độ dày đường về mặc định (-1: theo thiết lập chung của Maya)
+            if cmds.attributeQuery("lineWidth", node=shapes[0], exists=True):
+                cmds.setAttr(shapes[0] + ".lineWidth", -1)
         cmds.deleteAttr(g + ".isHairFlowGuide")
+    guide_display.update()
     om2.MGlobal.displayInfo(u"Đã xoá Guides.")
 
 def distribute_curves(iterations=15):

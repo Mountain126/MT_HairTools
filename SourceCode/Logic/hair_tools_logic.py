@@ -10,6 +10,11 @@ if sys.version_info[0] < 3:
     reload(MT_FlipCurves)
 else:
     __import__('importlib').reload(MT_FlipCurves)
+from SourceCode.Logic import guide_tool
+if sys.version_info[0] < 3:
+    reload(guide_tool)
+else:
+    __import__('importlib').reload(guide_tool)
 
 # ==========================================
 # CÁC HÀM TOÁN HỌC & TIỆN ÍCH BỔ TRỢ
@@ -36,7 +41,10 @@ def get_proxy_mesh():
     if not proxy_list:
         cmds.warning(u"Chưa có Proxy Mesh! Hãy chọn Mesh và bấm Set Proxy.")
         return None
-    shapes = cmds.listRelatives(proxy_list[0], allDescendents=True, type='mesh', fullPath=True)
+    # Bỏ shape intermediate (shape gốc ẩn của mesh còn history), nếu không sẽ bắn tia
+    # và snap vào shape không hiện trên viewport
+    shapes = cmds.listRelatives(proxy_list[0], allDescendents=True, type='mesh',
+                                fullPath=True, noIntermediate=True)
     return shapes[0] if shapes else None
 
 
@@ -215,14 +223,12 @@ def set_guides():
     for obj in all_nodes:
         if cmds.nodeType(obj) == 'nurbsCurve':
             parent = cmds.listRelatives(obj, parent=True, fullPath=True)[0]
-            if not cmds.attributeQuery("isHairFlowGuide", node=parent, exists=True):
-                cmds.addAttr(parent, longName="isHairFlowGuide", attributeType='bool')
-            cmds.setAttr(parent + ".isHairFlowGuide", True)
-            cmds.setAttr(obj + ".overrideEnabled", 1)
-            cmds.setAttr(obj + ".overrideRGBColors", 1)
-            cmds.setAttr(obj + ".overrideColorRGB", 1.0, 0.0, 0.0)
+            guide_tool.mark_as_guide(parent)
             count += 1
     om2.MGlobal.displayInfo(u"Đã thiết lập {} Guides.".format(count))
+
+def create_guide():
+    guide_tool.start_tool(get_proxy_mesh)
 
 def clear_guides():
     for g in cmds.ls('*.isHairFlowGuide', objectsOnly=True):

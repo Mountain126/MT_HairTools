@@ -229,6 +229,7 @@ def setup_runtime_commands():
         "MT_SnapCurve_RTC": "snap_curve",
         "MT_SnapCV0_RTC": "snap_cv0",
         "MT_SetGuides_RTC": "set_guides",
+        "MT_CreateGuide_RTC": "create_guide",
         "MT_GenerateHair_RTC": "generate_curves",
         "MT_Distribute_RTC": "distribute_curves",
         "MT_Randomize_RTC": "randomize_curves",

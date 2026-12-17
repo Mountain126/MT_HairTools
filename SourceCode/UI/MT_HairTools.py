@@ -41,6 +41,9 @@ def snap_cv0(*args, **kwargs):
 def set_guides(*args, **kwargs):
     return logic.set_guides(*args, **kwargs)
 
+def create_guide(*args, **kwargs):
+    return logic.create_guide()
+
 def clear_guides(*args, **kwargs):
     return logic.clear_guides(*args, **kwargs)
 
@@ -179,12 +182,19 @@ def show_ui():
     guides_frame = cmds.frameLayout(label=" 3. Guides & Generation ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=guides_frame, rowSpacing=6)
     
-    cmds.text(label="Hãy chọn các đường Curve muốn dùng làm Guide", align="left", font="boldLabelFont")
+    cmds.text(label="Sau khi Set Proxy, bấm Create Guide rồi click lên Proxy để cắm Guide", align="left", font="boldLabelFont")
+
+    cmds.floatSliderGrp('mt_guide_len', label='Guide Length   ', field=True, minValue=0.1, maxValue=50.0, fieldMaxValue=1000.0, value=5.0, step=0.1, columnWidth3=(85, 45, 150))
+    cmds.intSliderGrp('mt_guide_cvs', label='Guide CVs      ', field=True, minValue=2, maxValue=12, value=5, step=1, columnWidth3=(85, 45, 150))
     
     cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
-    cmds.button(label="Set Guides", h=btn_H, bgc=color01(238, 137, 38),annotation="Các đường Guide sau khi được set\nsẽ không cần set lại mỗi lần mở file", command=lambda _: set_guides())
+    create_guide_btn = cmds.button(label="Create Guide", h=btn_H, bgc=color01(238, 137, 38), annotation="Bấm rồi click lên bề mặt Proxy để cắm Guide\nKéo chuột để dời Guide, Ctrl+Click để xoá\nChuột phải: biến Curve đang chọn thành Guide", command=lambda _: create_guide())
+    cmds.popupMenu(button=3, parent=create_guide_btn)
+    cmds.menuItem(label="Set Selected Curves as Guides", command=lambda _: set_guides())
+    cmds.setParent('..', menu=True)
     cmds.button(label="Clear Guides", h=btn_H,annotation="Loại bỏ đường Curve để nó\nkhông còn là Guide nữa", command=lambda _: clear_guides())
     cmds.setParent('..')
+    cmds.text(label="Click: cắm Guide - Kéo: dời Guide - Ctrl+Click: xoá - Q: thoát", align="left", font="obliqueLabelFont")
     
     cmds.separator(h=2, style='in')
     cmds.text(label="Chọn các mặt (Faces) trên Mesh Proxy để tạo Curve\nCác đường Curve sinh ra sẽ định hướng theo Guide", align="left", font="boldLabelFont")

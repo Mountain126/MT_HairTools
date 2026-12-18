@@ -76,6 +76,9 @@ def refresh_guide_cvs_slider(*args):
         return
     if count:
         cmds.intSliderGrp('mt_guide_cvs', edit=True, value=count)
+    elif not logic.is_rebuilding_guides():
+        # Không chọn Guide: slider hiện số CV của Guide sẽ cắm mới
+        cmds.intSliderGrp('mt_guide_cvs', edit=True, value=logic.get_guide_display_setting('guideCVs'))
 
 def update_guide_dot_controls():
     """Tắt hiển thị chấm thì làm mờ ô cỡ chấm và 2 ô màu chấm."""
@@ -114,7 +117,49 @@ def random_flip_uv(*args, **kwargs):
     return logic.random_flip_uv(*args, **kwargs)
 
 def generate_curves(*args, **kwargs):
-    return logic.generate_curves(*args, **kwargs)
+    """Đọc các ô thiết lập (nếu cửa sổ đang mở), lưu lại rồi sinh Curve."""
+    controls = (('genCount', cmds.intSliderGrp, 'mt_gen_count'),
+                ('genCVs', cmds.intSliderGrp, 'mt_gen_cvs'),
+                ('genLengthRandom', cmds.floatSliderGrp, 'mt_gen_length_random'))
+    for key, command, name in controls:
+        if command(name, exists=True):
+            logic.set_generate_setting(key, command(name, query=True, value=True))
+    return logic.generate_curves()
+
+def apply_generated_curves(*args):
+    return logic.apply_generated_curves()
+
+def discard_generated_curves(*args):
+    return logic.discard_generated_curves()
+
+def paint_density_mask(*args):
+    return logic.paint_density_mask()
+
+def import_density_mask(*args):
+    return logic.import_density_mask()
+
+def fill_density_mask(value):
+    return logic.fill_density_mask(value)
+
+def invert_density_mask(*args):
+    return logic.invert_density_mask()
+
+def smooth_density_mask(*args):
+    return logic.smooth_density_mask()
+
+def delete_density_mask(*args):
+    return logic.delete_density_mask()
+
+def build_mask_menu(parent, button):
+    """Menu thao tác nhanh trên Density Mask, mở bằng chuột trái hoặc chuột phải."""
+    cmds.popupMenu(button=button, parent=parent)
+    cmds.menuItem(label="Fill trắng (sinh Curve ở mọi chỗ)", command=lambda _: fill_density_mask(1.0))
+    cmds.menuItem(label="Fill đen (xoá vùng đã tô)", command=lambda _: fill_density_mask(0.0))
+    cmds.menuItem(label="Invert (đảo trắng đen)", command=invert_density_mask)
+    cmds.menuItem(label="Smooth (làm mềm mép vùng tô)", command=smooth_density_mask)
+    cmds.menuItem(divider=True)
+    cmds.menuItem(label="Delete Mask", command=delete_density_mask)
+    cmds.setParent('..', menu=True)
 
 def align_and_deform_curves(*args, **kwargs):
     return logic.align_and_deform_curves(*args, **kwargs)
@@ -132,6 +177,10 @@ def show_ui():
     win_name = "MTHairToolsUI"
     if cmds.window(win_name, exists=True): 
         cmds.deleteUI(win_name)
+    # Maya nhớ kích thước cửa sổ lần trước: giữ chiều cao và vị trí, chỉ đưa chiều rộng
+    # về winWidth để cửa sổ không bị rộng mãi sau một lần có nội dung dài kéo giãn
+    if cmds.windowPref(win_name, exists=True):
+        cmds.windowPref(win_name, edit=True, width=winWidth)
         
     window = cmds.window(win_name, title="MT Hair Tools", widthHeight=(winWidth, winHeight), sizeable=True)
     
@@ -241,35 +290,38 @@ def show_ui():
     
     cmds.text(label="Sau khi Set Proxy, bấm Create Guide rồi click lên Proxy để cắm Guide", align="left", font="boldLabelFont")
 
-    cmds.intSliderGrp('mt_guide_cvs', label='Guide CVs      ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=5, step=1, columnWidth3=(85, 45, 150),
+    cmds.intSliderGrp('mt_guide_cvs', label='Guide CVs      ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=logic.get_guide_display_setting('guideCVs'), step=1, columnWidth3=(85, 45, 150),
                       annotation="Không chọn Guide: số CV của Guide sẽ cắm mới\nĐang chọn Guide: kéo để rebuild Guide ngay",
                       dragCommand=lambda v: logic.rebuild_guides_drag(v),
                       changeCommand=lambda v: logic.rebuild_guides_change(v))
     
     cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
-    create_guide_btn = cmds.button(label="Create Guide", h=btn_H, bgc=color01(238, 137, 38), annotation="Bấm rồi click lên bề mặt Proxy để cắm Guide\nKéo chuột để dời Guide, Ctrl+Click để xoá\nChuột phải: biến Curve đang chọn thành Guide", command=lambda _: create_guide())
+    create_guide_btn = cmds.button(label="Create Guide", h=btn_H, bgc=color01(238, 137, 38), annotation="Bấm rồi click lên bề mặt Proxy để cắm Guide\nKéo chuột để dời Guide, Ctrl+Click để xoá\nChuột phải: biến Curve đang chọn thành Guide (tắt Guide Mode để chọn được Curve thường)", command=lambda _: create_guide())
     cmds.popupMenu(button=3, parent=create_guide_btn)
     cmds.menuItem(label="Set Selected Curves as Guides", command=lambda _: set_guides())
     cmds.setParent('..', menu=True)
     cmds.button(label="Grab Guide", h=btn_H, bgc=color01(57, 146, 255),
-                annotation="Uốn dáng Guide bằng brush (giống Grab của Sculpt)\nKéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc Guide giữ nguyên trên Proxy\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
+                annotation="Uốn dáng Guide bằng brush (giống Grab của Sculpt)\nKéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc Guide giữ nguyên trên Proxy\nShift + kéo chuột trái: relax CV (dàn CV cách đều, giữ dáng Guide)\nĐang chọn Guide thì chỉ tác động các Guide đó\nCtrl + kéo: bỏ chọn Guide quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời Guide trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
                 command=lambda _: grab_guide())
     guide_mode_btn = cmds.button('mt_guide_mode_btn', label="Guide Mode: ON", h=btn_H,
-                                 annotation="Bật: chọn và chỉnh được Guide\nTắt: Guide chuyển màu xám, không chọn hay chỉnh được, tránh chọn nhầm\nChuột phải: Clear Guides (bỏ thẻ Guide của mọi Guide)",
+                                 annotation="Bật: chọn và chỉnh được Guide, Curve thường chuyển màu xám, không chọn được\nTắt: Guide chuyển màu xám, không chọn hay chỉnh được, Curve thường chọn lại được\nChuột phải: Clear Guides (bỏ thẻ Guide của mọi Guide)",
                                  command=toggle_guide_mode)
     cmds.popupMenu(button=3, parent=guide_mode_btn)
     cmds.menuItem(label="Clear Guides (bỏ thẻ Guide của mọi Guide)", command=lambda _: clear_guides())
     cmds.setParent('..')
-    cmds.text(label="Create Guide: click cắm Guide - kéo: dời Guide - Ctrl+Click: xoá\nGrab Guide: kéo để uốn Guide - giữ B + kéo ngang: cỡ brush\nQ: thoát", align="left", font="obliqueLabelFont")
 
     # Thiết lập của Grab Guide (lưu bằng optionVar)
     cmds.floatSliderGrp('mt_grab_radius', label='Grab Radius    ', field=True, minValue=10.0, maxValue=300.0, fieldMinValue=5.0, fieldMaxValue=1000.0, precision=0, value=logic.get_guide_display_setting('grabRadius'), columnWidth3=(85, 45, 150),
                         annotation="Bán kính vòng brush của Grab Guide (pixel)\nKhi đang Grab: giữ B rồi kéo chuột trái sang ngang để đổi nhanh",
                         dragCommand=lambda v: logic.change_grab_radius(v),
                         changeCommand=lambda v: logic.change_grab_radius(v))
+    cmds.floatSliderGrp('mt_grab_select_radius', label='Select Radius  ', field=True, minValue=5.0, maxValue=200.0, fieldMinValue=5.0, fieldMaxValue=1000.0, precision=0, value=logic.get_guide_display_setting('grabSelectRadius'), columnWidth3=(85, 45, 150),
+                        annotation="Bán kính vòng brush khi giữ Ctrl (bỏ chọn Guide) hoặc Ctrl + Shift (chọn thêm Guide), tính bằng pixel\nKhi đang Grab: giữ Ctrl + B rồi kéo chuột trái sang ngang để đổi nhanh",
+                        dragCommand=lambda v: logic.change_grab_select_radius(v),
+                        changeCommand=lambda v: logic.change_grab_select_radius(v))
     cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
     cmds.checkBox('mt_grab_keep_length', label="Giữ độ dài Guide", value=bool(logic.get_guide_display_setting('grabKeepLength')),
-                  annotation="Grab Guide chỉ uốn Guide, không làm Guide dài ra hay ngắn lại",
+                  annotation="Grab Guide chỉ uốn Guide, không làm Guide dài ra hay ngắn lại\nTắt: kéo được Guide dài ra, gốc vẫn giữ trên Proxy (Shift + kéo để relax lại CV)",
                   changeCommand=lambda v: logic.set_grab_option('grabKeepLength', v))
     cmds.checkBox('mt_grab_collide', label="Không đâm vào Proxy", value=bool(logic.get_guide_display_setting('grabCollide')),
                   annotation="CV bị kéo chìm vào Proxy được đẩy ra ngoài bề mặt",
@@ -304,14 +356,50 @@ def show_ui():
     update_guide_mode_button()
     
     cmds.separator(h=2, style='in')
-    cmds.text(label="Chọn các mặt (Faces) trên Mesh Proxy để tạo Curve\nCác đường Curve sinh ra sẽ định hướng theo Guide", align="left", font="boldLabelFont")
-    
-    # Đã đổi sang 2 dòng Slider và căn lề (85, 45, 150) cho thẳng hàng với các slider bên dưới
-    cmds.intSliderGrp('mt_hair_count', label='Curve Count    ', field=True, minValue=10, maxValue=1000, value=100, step=1, columnWidth3=(85, 45, 150))
-    cmds.floatSliderGrp('mt_hair_len', label='Curve Length   ', field=True, minValue=0.1, maxValue=50.0, value=10.0, step=0.1, columnWidth3=(85, 45, 150))
+    cmds.text(label="Tô Density Mask lên Proxy: trắng sinh nhiều, đen không sinh\nCurve sinh ra lấy dáng và độ dài theo các Guide gần nhất", align="left", font="boldLabelFont")
 
-    # Nút bấm đã được cập nhật logic lấy giá trị v=True để phù hợp với SliderGrp
-    cmds.button(label="GENERATE CURVES", h=32,annotation="Tạo các đường Curve từ mặt được chọn\nCác đường Curve sẽ đi theo hướng của Guide", bgc=color01(57, 146, 255), command=lambda _: generate_curves(cmds.intSliderGrp('mt_hair_count', q=True, v=True), cmds.floatSliderGrp('mt_hair_len', q=True, v=True), 6))
+    cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
+    cmds.button(label="Paint Mask", h=btn_H, bgc=color01(238, 137, 38),
+                annotation="Chọn Proxy và mở Paint Attributes Tool để tô Density Mask\nValue 1 (trắng): sinh nhiều Curve - Value 0 (đen): không sinh - giá trị giữa: sinh thưa\nĐổi Value, Radius, Opacity, Flood trong bảng Tool Settings - giữ B + kéo chuột để đổi cỡ bút\nChuột phải: Fill, Invert, Smooth, Delete Mask",
+                command=paint_density_mask)
+    build_mask_menu(cmds.button(label="Import Image", h=btn_H,
+                                annotation="Nhập ảnh greyscale vào Density Mask theo UV của Proxy\n(trắng sinh nhiều, đen không sinh), rồi có thể Paint Mask để tô thêm\nChuột phải: Fill, Invert, Smooth, Delete Mask",
+                                command=import_density_mask), 3)
+    mask_btn = cmds.button(label="Mask Tools", h=btn_H,
+                           annotation="Bấm để mở menu: Fill trắng, Fill đen, Invert, Smooth, Delete Mask")
+    build_mask_menu(mask_btn, 1)
+    build_mask_menu(mask_btn, 3)
+    cmds.setParent('..')
+
+    cmds.intSliderGrp('mt_gen_count', label='Curve Count    ', field=True, minValue=10, maxValue=2000, fieldMinValue=1, fieldMaxValue=100000, value=logic.get_guide_display_setting('genCount'), step=1, columnWidth3=(85, 45, 150),
+                      annotation="Tổng số Curve sinh ra mỗi lần bấm\nMask chỉ quy định chỗ dày chỗ thưa, không đổi tổng số",
+                      changeCommand=lambda v: logic.set_generate_setting('genCount', v))
+    cmds.intSliderGrp('mt_gen_cvs', label='Curve CVs      ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=logic.get_guide_display_setting('genCVs'), step=1, columnWidth3=(85, 45, 150),
+                      annotation="Số CV của mỗi Curve sinh ra",
+                      changeCommand=lambda v: logic.set_generate_setting('genCVs', v))
+    cmds.floatSliderGrp('mt_gen_length_random', label='Length Random', field=True, minValue=0.0, maxValue=50.0, fieldMinValue=0.0, fieldMaxValue=90.0, precision=0, value=logic.get_guide_display_setting('genLengthRandom'), columnWidth3=(85, 45, 150),
+                        annotation="Độ dài Curve thay đổi ngẫu nhiên +- bao nhiêu phần trăm so với độ dài nội suy từ Guide",
+                        changeCommand=lambda v: logic.set_generate_setting('genLengthRandom', v))
+
+    # GENERATE (xem thử, bấm lại thì thay) và APPLY (giữ hẳn, xoá Mask) chia 60/40 bề rộng
+    generate_row = cmds.formLayout(height=32)
+    btn_generate = cmds.button(label="GENERATE CURVES", h=32, bgc=color01(57, 146, 255),
+                               annotation="Sinh Curve xem thử trên Proxy theo Density Mask, dáng và độ dài nội suy từ các Guide gần nhất\nGốc Curve rải đều, chỗ Mask trắng dày, chỗ xám thưa, chỗ đen không có\nBấm lại (sau khi tô Mask, đổi thông số hay chỉnh Guide) thì Curve xem thử cũ được thay, không sinh chồng\nĐang chọn Face trên Proxy thì chỉ sinh trên các Face đó\nBấm Esc để dừng giữa chừng",
+                               command=generate_curves)
+    btn_apply = cmds.button(label="APPLY", h=32, bgc=color01(70, 160, 90),
+                            annotation="Giữ hẳn các Curve đang xem thử (group GeneratedHair_GRP) và xoá Density Mask\nLần Generate sau là lần mới, cần tô Mask lại\nChuột phải: xoá Curve đang xem thử",
+                            command=apply_generated_curves)
+    cmds.popupMenu(button=3, parent=btn_apply)
+    cmds.menuItem(label="Discard Preview (xoá Curve đang xem thử, giữ Mask)", command=discard_generated_curves)
+    cmds.setParent('..', menu=True)
+    cmds.formLayout(
+        generate_row,
+        edit=True,
+        attachForm=[(btn_generate, "left", 0), (btn_generate, "top", 0), (btn_generate, "bottom", 0),
+                    (btn_apply, "right", 0), (btn_apply, "top", 0), (btn_apply, "bottom", 0)],
+        attachPosition=[(btn_generate, "right", 3, 62), (btn_apply, "left", 3, 62)],
+    )
+    cmds.setParent('..')
     cmds.setParent('..')
     
     # ----------------------------------------

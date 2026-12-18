@@ -10,18 +10,25 @@ if sys.version_info[0] < 3:
     reload(MT_FlipCurves)
 else:
     __import__('importlib').reload(MT_FlipCurves)
-# Reload theo thứ tự phụ thuộc: guide_tool dùng guide_display, guide_grab dùng cả hai
+# Reload theo thứ tự phụ thuộc: guide_tool dùng guide_display, guide_grab dùng cả hai,
+# guide_tool_settings dùng cả ba
 from SourceCode.Logic import guide_display
 from SourceCode.Logic import guide_tool
 from SourceCode.Logic import guide_grab
+from SourceCode.Logic import guide_tool_settings
+from SourceCode.Logic import hair_generate
 if sys.version_info[0] < 3:
     reload(guide_display)
     reload(guide_tool)
     reload(guide_grab)
+    reload(guide_tool_settings)
+    reload(hair_generate)
 else:
     __import__('importlib').reload(guide_display)
     __import__('importlib').reload(guide_tool)
     __import__('importlib').reload(guide_grab)
+    __import__('importlib').reload(guide_tool_settings)
+    __import__('importlib').reload(hair_generate)
 
 # ==========================================
 # CÁC HÀM TOÁN HỌC & TIỆN ÍCH BỔ TRỢ
@@ -230,7 +237,6 @@ def _ensure_guide_edit_mode():
 def set_guides():
     raw_sel = cmds.ls(selection=True, long=True)
     if not raw_sel: return cmds.warning(u"Hãy chọn các curve làm Guide.")
-    _ensure_guide_edit_mode()
     count = 0
     all_nodes = cmds.listRelatives(raw_sel, allDescendents=True, fullPath=True) or []
     all_nodes.extend(raw_sel)
@@ -239,22 +245,37 @@ def set_guides():
             parent = cmds.listRelatives(obj, parent=True, fullPath=True)[0]
             guide_tool.mark_as_guide(parent)
             count += 1
+    # Bật chế độ Guide sau khi đánh dấu: bật trước thì curve đang chọn bị khoá và bỏ chọn
+    _ensure_guide_edit_mode()
     om2.MGlobal.displayInfo(u"Đã thiết lập {} Guides.".format(count))
 
 def create_guide():
     _ensure_guide_edit_mode()
+    # Bảng Tool Settings riêng (double-click ô tool trên Toolbox). Cài trước khi đổi tool
+    # vì lúc đổi tool Maya tự gọi defaultToolValues nếu Tool Settings đang mở
+    guide_tool_settings.install()
     guide_tool.start_tool(get_proxy_mesh)
 
 def grab_guide():
     _ensure_guide_edit_mode()
+    guide_tool_settings.install()
     guide_grab.start_tool(get_proxy_mesh)
 
-def change_grab_radius(value):
-    guide_grab.set_radius(value)
+def change_grab_radius(value, source='mt_grab_radius'):
+    value = guide_grab.set_radius(value)
+    guide_display.sync_controls('grabRadius', value, skip=(source,))
 
-def set_grab_option(key, state):
-    """key: 'grabKeepLength' hoặc 'grabCollide'."""
+def change_grab_select_radius(value, source='mt_grab_select_radius'):
+    value = guide_grab.set_radius(value, select=True)
+    guide_display.sync_controls('grabSelectRadius', value, skip=(source,))
+
+def is_rebuilding_guides():
+    return guide_tool.is_rebuilding()
+
+def set_grab_option(key, state, source=None):
+    """key: 'grabKeepLength' hoặc 'grabCollide'. source: ô vừa bấm (không cần sửa lại)."""
     guide_display.set_setting(key, int(bool(state)))
+    guide_display.sync_controls(key, bool(state), skip=(source,))
 
 def set_guide_edit_mode(state):
     # Tắt chế độ Guide thì thoát luôn Create Guide và Grab Guide, không cho chỉnh Guide
@@ -310,10 +331,15 @@ def clear_guides():
         shapes = cmds.listRelatives(g, shapes=True, type='nurbsCurve', fullPath=True)
         if shapes:
             cmds.setAttr(shapes[0] + ".overrideEnabled", 0)
+            # Bỏ màu RGB của Guide, nếu không curve bị khoá rồi mở khoá sẽ hiện lại màu Guide
+            if cmds.attributeQuery("overrideRGBColors", node=shapes[0], exists=True):
+                cmds.setAttr(shapes[0] + ".overrideRGBColors", 0)
             # Trả độ dày đường về mặc định (-1: theo thiết lập chung của Maya)
             if cmds.attributeQuery("lineWidth", node=shapes[0], exists=True):
                 cmds.setAttr(shapes[0] + ".lineWidth", -1)
         cmds.deleteAttr(g + ".isHairFlowGuide")
+    # Guide vừa bỏ thẻ thành curve thường: chế độ Guide đang bật thì khoá luôn
+    guide_display.apply_curve_lock()
     guide_display.update()
     om2.MGlobal.displayInfo(u"Đã xoá Guides.")
 
@@ -597,65 +623,135 @@ def random_flip_uv():
     om2.MGlobal.displayInfo(u"Đã Random Flip UV ngẫu nhiên 50% số lượng ({} Mesh được lật ngang).".format(len(meshes_to_flip)))
     cmds.select(raw_sel) # Trả lại vùng chọn ban đầu để thao tác tiếp
 
-def generate_curves(count=100, length=5.0, cvs_count=6):
-    selection = om2.MGlobal.getActiveSelectionList()
-    if selection.length() == 0: return cmds.warning(u"Hãy chọn Faces trên Proxy Mesh!")
-    dag_path, component = selection.getComponent(0)
-    if component.isNull() or component.apiType() != om2.MFn.kMeshPolygonComponent:
-        return cmds.warning(u"Vui lòng chọn Face (Polygon).")
+# ---- Density Mask và Generate Curves (code ở hair_generate.py) ----
+def _mask_proxy():
+    """Shape của Proxy để tô Mask, chưa Set Proxy thì cảnh báo và trả về None."""
+    return get_proxy_mesh()
 
-    mesh_fn = om2.MFnMesh(dag_path)
-    all_points = mesh_fn.getPoints(om2.MSpace.kWorld)
-    triangles, total_area = [], 0.0
-    
-    it_poly = om2.MItMeshPolygon(dag_path, component)
-    while not it_poly.isDone():
-        _, tri_indices = it_poly.getTriangles()
-        for i in range(0, len(tri_indices), 3):
-            p0, p1, p2 = all_points[tri_indices[i]], all_points[tri_indices[i+1]], all_points[tri_indices[i+2]]
-            v0, v1, v2 = om2.MVector(p0), om2.MVector(p1), om2.MVector(p2)
-            area = 0.5 * ((v1 - v0) ^ (v2 - v0)).length()
-            triangles.append({'p0': p0, 'p1': p1, 'p2': p2, 'area': area})
-            total_area += area
-        _iter_next(it_poly)
+def paint_density_mask():
+    shape = _mask_proxy()
+    if not shape: return
+    hair_generate.paint_mask(shape)
+    om2.MGlobal.displayInfo(u"Tô Density Mask: Value 1 (trắng) sinh nhiều Curve, 0 (đen) không sinh. "
+                            u"Đổi Value, Radius, Flood trong bảng Tool Settings.")
 
-    new_curves = []
-    for tri in triangles:
-        num_hairs = int((tri['area'] / total_area) * count)
-        if random.random() < (((tri['area'] / total_area) * count) - num_hairs): num_hairs += 1 
-        for _ in range(num_hairs):
-            r1, r2 = random.random(), random.random()
-            sqrt_r1 = math.sqrt(r1)
-            u, v, w = 1.0 - sqrt_r1, sqrt_r1 * (1.0 - r2), sqrt_r1 * r2
-            pos = om2.MPoint(u*tri['p0'].x + v*tri['p1'].x + w*tri['p2'].x, u*tri['p0'].y + v*tri['p1'].y + w*tri['p2'].y, u*tri['p0'].z + v*tri['p1'].z + w*tri['p2'].z)
-            normal, _ = mesh_fn.getClosestNormal(pos, om2.MSpace.kWorld)
-            N = normal.normal()
-            
-            cv_positions = [(pos.x + N.x * (length/(cvs_count-1)) * i, pos.y + N.y * (length/(cvs_count-1)) * i, pos.z + N.z * (length/(cvs_count-1)) * i) for i in range(cvs_count)]
-            crv = cmds.curve(d=3 if cvs_count >= 4 else 1, p=cv_positions)
-            cmds.xform(crv, pivots=(cv_positions[0][0], cv_positions[0][1], cv_positions[0][2]), worldSpace=True)
-            new_curves.append(crv)
+def _refresh_mask_display():
+    """Đang mở Paint Attributes Tool thì vẽ lại màu Mask sau khi sửa bằng nút."""
+    ctx = cmds.currentCtx()
+    if cmds.artAttrCtx(ctx, exists=True):
+        cmds.setToolTo(ctx)
+    cmds.refresh()
 
-    if new_curves:
-        cmds.group(new_curves, name="GeneratedHair_GRP#")
-        cmds.select(new_curves)
-        om2.MGlobal.displayInfo(u"Đã sinh ra {} curves.".format(len(new_curves)))
-        
-        distribute_curves(iterations=15)
-        
-        match = True
-        pres_len = False
-        blend = 2.0
-        lift = 15.0
-        
-        if cmds.window("MTHairToolsUI", exists=True):
-            match = cmds.checkBox('mt_hair_match', query=True, value=True)
-            pres_len = cmds.checkBox('mt_hair_pres_len', query=True, value=True)
-            if cmds.floatSliderGrp('mt_hair_blend', exists=True):
-                blend = cmds.floatSliderGrp('mt_hair_blend', query=True, value=True)
-                lift = cmds.floatSliderGrp('mt_hair_lift', query=True, value=True)
-                
-        align_and_deform_curves(match_shape=match, preserve_len=pres_len, blend=blend, min_lift=lift)
+def fill_density_mask(value):
+    shape = _mask_proxy()
+    if not shape: return
+    hair_generate.fill_mask(shape, value)
+    _refresh_mask_display()
+
+def invert_density_mask():
+    shape = _mask_proxy()
+    if not shape: return
+    hair_generate.invert_mask(shape)
+    _refresh_mask_display()
+
+def smooth_density_mask():
+    shape = _mask_proxy()
+    if not shape: return
+    hair_generate.smooth_mask(shape)
+    _refresh_mask_display()
+
+def delete_density_mask():
+    shape = _mask_proxy()
+    if not shape: return
+    if not hair_generate.has_mask(shape):
+        return om2.MGlobal.displayInfo(u"Proxy chưa có Density Mask.")
+    answer = cmds.confirmDialog(title="Delete Mask", message=u"Xoá Density Mask đã tô trên Proxy?",
+                                button=["Delete", "Cancel"], defaultButton="Cancel",
+                                cancelButton="Cancel", dismissString="Cancel")
+    if answer != "Delete": return
+    if cmds.artAttrCtx(cmds.currentCtx(), exists=True):
+        cmds.setToolTo('selectSuperContext')
+    hair_generate.delete_mask(shape)
+    om2.MGlobal.displayInfo(u"Đã xoá Density Mask.")
+
+def import_density_mask(path=None):
+    shape = _mask_proxy()
+    if not shape: return
+    if not path:
+        files = cmds.fileDialog2(fileMode=1, caption="Import Density Mask (greyscale)",
+                                 fileFilter="Images (*.png *.jpg *.jpeg *.tif *.tiff *.exr *.tga *.bmp *.iff);;All Files (*.*)")
+        if not files: return
+        path = files[0]
+    try:
+        count = hair_generate.import_mask_image(shape, path)
+    except RuntimeError as e:
+        return cmds.warning(u"{}".format(e))
+    _refresh_mask_display()
+    om2.MGlobal.displayInfo(u"Đã nhập ảnh vào Density Mask ({} đỉnh). Có thể bấm Paint Mask để tô thêm.".format(count))
+
+def generate_curves(count=None, cvs=None, length_random=None):
+    """Sinh Curve theo Density Mask và Guide. Bỏ trống tham số thì dùng thiết lập đã lưu."""
+    shape = get_proxy_mesh()
+    if not shape: return
+    if count is None: count = guide_display.get_setting('genCount')
+    if cvs is None: cvs = guide_display.get_setting('genCVs')
+    if length_random is None: length_random = guide_display.get_setting('genLengthRandom')
+    try:
+        # Chế độ Guide bật thì Curve thường bị khoá, không chọn Curve mới
+        group, curves, replaced = hair_generate.generate(
+            shape, count, cvs, length_random / 100.0,
+            select=not guide_display.editing_guides())
+    except hair_generate.MaskMissing:
+        return _warn_mask_missing()
+    except RuntimeError as e:
+        return cmds.warning(u"{}".format(e))
+    if curves:
+        note = u" (thay {} Curve xem thử cũ)".format(replaced) if replaced else u""
+        om2.MGlobal.displayInfo(u"Đã sinh {} Curve xem thử vào {}{}. Bấm Apply để giữ lại.".format(
+            len(curves), group, note))
+
+def _warn_mask_missing():
+    """Generate khi chưa có Mask: báo rõ đây là lần Generate mới, mời tô Mask."""
+    message = (u"Chưa có Density Mask trên Proxy.\n\n"
+               u"Mỗi lần Apply xong, Mask được xoá để bắt đầu một lần Generate mới\n"
+               u"(tránh Generate lại sinh thêm Curve thừa chồng lên Curve đã Apply).\n\n"
+               u"Hãy tô Mask (Paint Mask hoặc Import Image) vùng cần sinh Curve trước khi Generate.")
+    cmds.warning(u"Chưa có Density Mask: hãy tô Mask trước khi Generate.")
+    if cmds.about(batch=True):
+        return
+    answer = cmds.confirmDialog(title=u"Generate Curves", message=message, icon='warning',
+                                button=[u"Paint Mask", u"Cancel"], defaultButton=u"Paint Mask",
+                                cancelButton=u"Cancel", dismissString=u"Cancel")
+    if answer == u"Paint Mask":
+        paint_density_mask()
+
+def apply_generated_curves():
+    """Giữ hẳn các Curve đang xem thử và xoá Density Mask."""
+    groups, count = hair_generate.apply_preview(get_proxy_mesh())
+    if not groups:
+        return cmds.warning(u"Chưa có Curve nào đang chờ Apply: hãy Generate Curves trước.")
+    text = u"Đã Apply {} Curve vào {}. Density Mask đã được xoá, lần Generate sau cần tô Mask mới.".format(
+        count, u", ".join(cmds.ls(groups)))
+    om2.MGlobal.displayInfo(text)
+    try:
+        cmds.inViewMessage(assistMessage=u"Đã Apply {} Curve - Mask đã xoá".format(count),
+                           position='midCenter', fade=True, fadeStayTime=1500)
+    except (RuntimeError, TypeError):
+        pass
+
+def discard_generated_curves():
+    """Xoá các Curve đang xem thử (chưa Apply), giữ nguyên Mask."""
+    cmds.undoInfo(openChunk=True, chunkName='MT_DiscardCurves')
+    try:
+        count = hair_generate.discard_preview()
+    finally:
+        cmds.undoInfo(closeChunk=True)
+    if not count:
+        return om2.MGlobal.displayInfo(u"Không có Curve xem thử nào.")
+    om2.MGlobal.displayInfo(u"Đã xoá {} Curve xem thử.".format(count))
+
+def set_generate_setting(key, value):
+    guide_display.set_setting(key, value)
 
 def align_and_deform_curves(match_shape=True, preserve_len=False, blend=2.0, min_lift=15.0):
     raw_sel = cmds.ls(selection=True, long=True)

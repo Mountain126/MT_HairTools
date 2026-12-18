@@ -19,6 +19,8 @@ from SourceCode.Logic import guide_display
 
 
 CONTEXT_NAME = 'MT_CreateGuideCtx'
+# Icon hiện ở ô tool trên Toolbox và trong bảng Tool Settings
+ICON_NAME = 'MT_CreateGuide.png'
 GUIDE_GROUP = 'MT_HairGuides_GRP'
 PICK_RADIUS_PX = 15
 DEFAULT_LENGTH = 5.0
@@ -56,11 +58,28 @@ def mark_as_guide(transform):
 
 
 def get_guide_cvs():
-    """Đọc số CV của Guide mới từ giao diện, không có giao diện thì dùng mặc định."""
-    cvs = DEFAULT_CVS
-    if cmds.intSliderGrp('mt_guide_cvs', exists=True):
-        cvs = cmds.intSliderGrp('mt_guide_cvs', q=True, v=True)
+    """Số CV của Guide mới (thiết lập guideCVs, đổi bằng slider Guide CVs khi không chọn
+    Guide nào hoặc trong bảng Tool Settings của Create Guide)."""
+    try:
+        cvs = guide_display.get_setting('guideCVs')
+    except (KeyError, RuntimeError):
+        cvs = DEFAULT_CVS
     return max(int(cvs), MIN_CVS)
+
+
+def set_new_guide_cvs(value, skip=()):
+    """Lưu số CV của Guide mới và cập nhật các slider đang mở.
+
+    Slider Guide CVs ở cửa sổ tool chỉ được cập nhật khi không chọn Guide nào, vì lúc
+    chọn Guide nó hiện số CV của Guide đó.
+    """
+    value = max(int(value), MIN_CVS)
+    guide_display.set_setting('guideCVs', value)
+    skip = tuple(skip)
+    if selected_guides():
+        skip += ('mt_guide_cvs',)
+    guide_display.sync_controls('guideCVs', value, skip)
+    return value
 
 
 def _curve_length(shape):
@@ -404,6 +423,7 @@ def start_tool(get_proxy_mesh):
         space='world',
         projection='viewPlane',
         cursor='crossHair',
+        image1=guide_display.icon_path(ICON_NAME),
         name=CONTEXT_NAME,
     )
     cmds.setToolTo(CONTEXT_NAME)
@@ -581,15 +601,19 @@ def _begin_rebuild():
 
 
 def rebuild_drag(value):
-    """Đang kéo slider Guide CVs: rebuild ngay các Guide đang chọn và hiện chấm ở mọi CV."""
+    """Đang kéo slider Guide CVs: rebuild ngay các Guide đang chọn và hiện chấm ở mọi CV.
+    Không chọn Guide nào thì đổi số CV của Guide sẽ cắm mới."""
     if _begin_rebuild():
         rebuild_guides(_rebuild['sources'], value)
         guide_display.set_preview(_rebuild['sources'].keys())
+    else:
+        set_new_guide_cvs(value, skip=('mt_guide_cvs',))
 
 
 def rebuild_change(value):
     """Thả slider (hoặc gõ số): rebuild lần cuối rồi đóng undo chunk."""
     if not _begin_rebuild():
+        set_new_guide_cvs(value, skip=('mt_guide_cvs',))
         return
     try:
         rebuild_guides(_rebuild['sources'], value)

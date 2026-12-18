@@ -12,8 +12,19 @@
   đẩy ra ngoài bề mặt.
 - Phần Guide bị Proxy che (bắn tia từ camera thấy Proxy chắn trước) thì bỏ qua,
   để kéo tóc phía trước không làm xô lệch tóc phía sau; nhìn thấy là kéo được.
-- Giữ phím B rồi kéo chuột trái sang ngang (như bút Sculpt của Maya), hoặc kéo
-  chuột giữa sang ngang: đổi cỡ brush.
+- Giữ Shift rồi kéo chuột trái (như Shift để Smooth của Sculpt): relax các CV
+  trong vòng brush, CV trượt dọc theo Guide cho cách đều nhau mà giữ dáng; gốc và
+  ngọn đứng yên. Bật "Giữ độ dài" thì sau mỗi lần relax kéo Guide về độ dài cũ.
+- Phạm vi: không chọn Guide nào thì brush tác động mọi Guide đang hiện; đang chọn
+  Guide (transform, shape, CV, group chứa Guide hoặc Guide ở chế độ Control Vertex)
+  thì chỉ tác động các Guide đó.
+- Ctrl + kéo chuột trái: bỏ chọn các Guide brush quét qua. Ctrl + Shift + kéo: chọn
+  thêm Guide brush quét qua. Không cần thoát công cụ.
+- Kéo chuột giữa: dời cả Guide trượt trên bề mặt Proxy (các Guide chạm vòng brush,
+  trong phạm vi đang chọn). Gốc luôn bám bề mặt, dáng Guide xoay theo pháp tuyến
+  mới như khi dời Guide bằng Create Guide.
+- Giữ phím B rồi kéo chuột trái sang ngang (như bút Sculpt của Maya): đổi cỡ brush.
+  Bút quét chọn (Ctrl, Ctrl + Shift) có cỡ riêng: giữ Ctrl + B rồi kéo chuột trái.
 - Mỗi lần kéo là một bước undo. Q (hoặc chọn tool khác): thoát.
 """
 from __future__ import unicode_literals
@@ -37,10 +48,15 @@ except ImportError:
 
 
 CONTEXT_NAME = 'MT_GrabGuideCtx'
+# Icon hiện ở ô tool trên Toolbox và trong bảng Tool Settings
+ICON_NAME = 'MT_GrabGuide.png'
 MIN_RADIUS = 5.0
 MAX_RADIUS = 1000.0
 # Khoảng đẩy CV ra khỏi mặt Proxy, tính theo đường chéo bounding box của Proxy
 COLLIDE_OFFSET_RATIO = 0.002
+# Mỗi lần chuột di chuyển khi relax, CV ở tâm brush đi được phần này quãng đường
+# tới vị trí cách đều (mép brush đi ít hơn theo falloff)
+RELAX_STRENGTH = 0.3
 
 # Giữ qua các lần reload để còn gỡ được event filter cũ
 _grab = globals().get('_grab', {})
@@ -57,14 +73,24 @@ _grab.setdefault('key_filter', None)
 # Thiết lập
 # ---------------------------------------------------------------------------
 
-def get_radius():
-    return min(max(float(guide_display.get_setting('grabRadius')), MIN_RADIUS), MAX_RADIUS)
+# Bán kính của bút kéo/relax và bút quét chọn (Ctrl, Ctrl + Shift) lưu riêng
+RADIUS_SETTINGS = {False: 'grabRadius', True: 'grabSelectRadius'}
 
 
-def set_radius(value):
+def get_radius(select=False):
+    """Bán kính brush (pixel). select=True: bút quét chọn Guide."""
+    value = float(guide_display.get_setting(RADIUS_SETTINGS[bool(select)]))
+    return min(max(value, MIN_RADIUS), MAX_RADIUS)
+
+
+def set_radius(value, select=False):
     value = min(max(float(value), MIN_RADIUS), MAX_RADIUS)
-    guide_display.set_setting('grabRadius', value)
+    guide_display.set_setting(RADIUS_SETTINGS[bool(select)], value)
     return value
+
+
+def _is_select_action(action):
+    return action in ('select', 'deselect')
 
 
 def _falloff(t):
@@ -258,8 +284,12 @@ def _near_brush(screen_points, mx, my, radius):
     return dx * dx + dy * dy < radius * radius
 
 
-def _collect_strands(view, mx, my, radius, mesh_fn):
+def _collect_strands(view, mx, my, radius, mesh_fn, only=None, touch_root=False):
     """Các Guide có CV hoặc đoạn curve nằm trong vòng brush và nhìn thấy được từ camera.
+
+    only: chỉ xét các Guide này (đường dẫn đầy đủ), None thì xét mọi Guide.
+    touch_root: True khi quét chọn, chạm vào gốc cũng tính (khi kéo thì gốc không tính
+    vì gốc không bao giờ dời).
 
     Trả về (danh sách Guide kèm vị trí gốc và mức ảnh hưởng từng CV, điểm trên curve
     gần tâm brush nhất dùng làm độ sâu của mặt phẳng kéo).
@@ -268,7 +298,8 @@ def _collect_strands(view, mx, my, radius, mesh_fn):
     visible = _visibility_test(mesh_fn, cam_fn)
     strands = []
     best = (0.0, None)
-    for guide in guide_display.all_guides():
+    guides = guide_display.all_guides() if only is None else list(only)
+    for guide in guides:
         shape = guide_tool._curve_shape(guide)
         if not shape:
             continue
@@ -290,7 +321,7 @@ def _collect_strands(view, mx, my, radius, mesh_fn):
 
         weights = [0.0] * len(points)
         # CV nằm ngay trong vòng brush (thấy rõ khi đang hiện chấm CV)
-        for i in range(1, len(points)):
+        for i in range(0 if touch_root else 1, len(points)):
             sx, sy, on_screen = screen[i]
             if not on_screen:
                 continue
@@ -302,7 +333,8 @@ def _collect_strands(view, mx, my, radius, mesh_fn):
         if sample[0] > best[0]:
             best = sample
         # Gốc luôn có mức ảnh hưởng 0 để không bao giờ rời khỏi chỗ cắm
-        weights[0] = 0.0
+        if not touch_root:
+            weights[0] = 0.0
         if max(weights) <= 0.0:
             continue
         lengths = [0.0] + [points[i].distanceTo(points[i - 1]) for i in range(1, len(points))]
@@ -374,6 +406,66 @@ def _apply_strand(strand, points):
         current[i] = point
 
 
+def _polyline_length(points):
+    return sum(points[i].distanceTo(points[i - 1]) for i in range(1, len(points)))
+
+
+def _relax_targets(points):
+    """Vị trí cách đều của các CV: chia đường gấp khúc nối các CV thành các đoạn
+    bằng nhau, gốc và ngọn giữ nguyên. Điểm mới nằm trên đường gấp khúc cũ nên
+    Guide giữ được dáng."""
+    count = len(points)
+    targets = list(points)
+    if count < 3:
+        return targets
+    cumulative = [0.0]
+    for i in range(1, count):
+        cumulative.append(cumulative[-1] + points[i].distanceTo(points[i - 1]))
+    total = cumulative[-1]
+    if total < 1e-8:
+        return targets
+    segment = 0
+    for i in range(1, count - 1):
+        distance = total * i / float(count - 1)
+        while segment < count - 2 and cumulative[segment + 1] < distance:
+            segment += 1
+        length = cumulative[segment + 1] - cumulative[segment]
+        t = (distance - cumulative[segment]) / length if length > 1e-12 else 0.0
+        targets[i] = points[segment] + (points[segment + 1] - points[segment]) * t
+    return targets
+
+
+def _restore_length(points, length):
+    """Co giãn đều mọi đoạn (giữ hướng từng đoạn, gốc đứng yên) cho đường gấp khúc
+    về đúng độ dài length."""
+    current = _polyline_length(points)
+    if current < 1e-8 or abs(current - length) < 1e-9:
+        return points
+    scale = length / current
+    result = [points[0]]
+    for i in range(1, len(points)):
+        result.append(result[i - 1] + (points[i] - points[i - 1]) * scale)
+    return result
+
+
+def _relax_strand(strand, strength, keep_length, mesh_fn, offset):
+    """Vị trí mới của các CV sau một bước relax theo mức ảnh hưởng của brush."""
+    orig = strand['orig']
+    weights = strand['weights']
+    targets = _relax_targets(orig)
+    result = [orig[0]]
+    for i in range(1, len(orig)):
+        amount = min(max(weights[i] * strength, 0.0), 1.0)
+        result.append(orig[i] + (targets[i] - orig[i]) * amount)
+    if keep_length:
+        result = _restore_length(result, _polyline_length(orig))
+    if mesh_fn is not None:
+        for i in range(1, len(result)):
+            if result[i].distanceTo(orig[i]) > 1e-6:
+                result[i] = _push_out(mesh_fn, result[i], offset)
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Callback của draggerContext
 # ---------------------------------------------------------------------------
@@ -389,33 +481,319 @@ def _close_chunk():
 
 def _end_stroke():
     _close_chunk()
-    if _grab.get('mode') == 'grab':
+    if _grab.get('mode') in ('grab', 'relax', 'move'):
         guide_display.end_preview()
     _grab['mode'] = None
     _grab['strands'] = []
+    _grab['relax_guides'] = []
 
 
-def _begin_resize(view, mx, my):
+def _begin_resize(view, mx, my, action='grab'):
+    """Đổi cỡ brush. Đang giữ Ctrl (hoặc Ctrl + Shift) thì đổi cỡ bút quét chọn,
+    không thì đổi cỡ bút kéo/relax."""
+    select = _is_select_action(action)
     _grab['mode'] = 'resize'
+    _grab['resize_select'] = select
+    _grab['resize_color'] = _action_color(action)
     _grab['center'] = (mx, my)
     _grab['start_x'] = mx
-    _grab['start_radius'] = get_radius()
+    _grab['start_radius'] = get_radius(select)
     _grab['view'] = view
-    _show_resize(view, get_radius())
+    _show_resize(view, get_radius(select))
 
 
 def _show_resize(view, radius, label=True):
     """Vẽ lại ngay vòng brush ở tâm cố định khi đổi cỡ, kèm số bán kính (pixel)."""
     cx, cy = _grab['center']
     guide_display.show_brush(_camera_name(view), cx, cy, radius, view, force=True,
-                             label='{0:d}'.format(int(round(radius))) if label else None)
+                             label='{0:d}'.format(int(round(radius))) if label else None,
+                             color=_grab.get('resize_color'))
+
+
+# ---------------------------------------------------------------------------
+# Phạm vi tác động và quét chọn Guide
+# ---------------------------------------------------------------------------
+
+def _brush_scope():
+    """Các Guide brush được phép kéo: đang chọn Guide thì chỉ các Guide đó,
+    không chọn Guide nào thì None (mọi Guide đang hiện)."""
+    guides = guide_tool.selected_guides()
+    return guides or None
+
+
+def _guides_hilited():
+    """Đang có Guide ở chế độ Control Vertex (nằm trong hilite list)."""
+    for node in cmds.ls(hilite=True, long=True) or []:
+        if guide_display.guide_transform(node):
+            return True
+    return False
+
+
+def _guide_descendants(node):
+    """Các Guide nằm bên dưới một node không phải Guide (ví dụ group chứa Guide)."""
+    children = cmds.listRelatives(node, allDescendents=True, fullPath=True, type='transform') or []
+    return [c for c in children if guide_display.guide_transform(c)]
+
+
+def _select_guides(guides, use_hilite):
+    """Chọn thêm Guide. Đang chỉnh CV của Guide thì đưa vào hilite list để Guide mới
+    cũng ở chế độ Control Vertex, không thì chọn transform."""
+    if not guides:
+        return
+    if use_hilite:
+        cmds.hilite(guides)
+    else:
+        cmds.select(guides, add=True)
+
+
+def _deselect_guides(guides):
+    """Bỏ chọn Guide: bỏ transform, shape, CV của Guide khỏi vùng chọn và hilite list.
+
+    Group chứa Guide đang được chọn thì đổi thành chọn từng Guide trong group, trừ
+    các Guide bị bỏ chọn.
+    """
+    if not guides:
+        return
+    removing = set(guides)
+    nodes = set(guides)
+    nodes.update(cmds.listRelatives(list(guides), shapes=True, fullPath=True) or [])
+    selection = cmds.ls(selection=True, long=True) or []
+    keep = []
+    changed = False
+    for item in selection:
+        base = item.split('.')[0]
+        if base in nodes:
+            changed = True
+            continue
+        if '.' not in item and not guide_display.guide_transform(base):
+            inside = _guide_descendants(base)
+            if removing.intersection(inside):
+                keep.extend(g for g in inside if g not in removing and g not in keep)
+                changed = True
+                continue
+        keep.append(item)
+    if changed:
+        if keep:
+            cmds.select(keep, replace=True)
+        else:
+            cmds.select(clear=True)
+    hilited = [n for n in cmds.ls(hilite=True, long=True) or [] if n in nodes]
+    if hilited:
+        cmds.hilite(hilited, unHilite=True)
+
+
+def _begin_sweep(view, mx, my, add):
+    """Ctrl + kéo: bỏ chọn Guide brush quét qua. Ctrl + Shift + kéo: chọn thêm.
+    Cả lần quét là 1 bước undo."""
+    _grab.update({
+        'mode': 'select' if add else 'deselect',
+        'proxy_fn': guide_tool._get_mesh_fn(_grab.get('get_proxy_mesh')),
+        'use_hilite': _guides_hilited(),
+        'sweep_scope': list(guide_tool.selected_guides()),
+    })
+    cmds.undoInfo(openChunk=True, chunkName='MT_GuideSelect')
+    _grab['chunk_open'] = True
+    _sweep_step(view, mx, my)
+
+
+def _sweep_step(view, mx, my):
+    """Một bước quét chọn tại (mx, my). Trả về các Guide vừa đổi trạng thái chọn."""
+    add = _grab['mode'] == 'select'
+    radius = get_radius(select=True)
+    guide_display.show_brush(_camera_name(view), mx, my, radius, view,
+                             color=_action_color(_grab['mode']))
+    scope = _grab['sweep_scope']
+    if not add and not scope:
+        return []
+    strands, _ = _collect_strands(view, mx, my, radius, _grab.get('proxy_fn'),
+                                  only=None if add else scope, touch_root=True)
+    if add:
+        changed = [s['guide'] for s in strands if s['guide'] not in scope]
+        _select_guides(changed, _grab['use_hilite'])
+        scope.extend(changed)
+    else:
+        changed = [s['guide'] for s in strands]
+        _deselect_guides(changed)
+        for guide in changed:
+            scope.remove(guide)
+    return changed
+
+
+def _drag_sweep(view, mx, my):
+    if _sweep_step(view, mx, my):
+        cmds.refresh(currentView=True, force=True)
+
+
+# ---------------------------------------------------------------------------
+# Chuột giữa: dời Guide trượt trên bề mặt Proxy
+# ---------------------------------------------------------------------------
+
+def _surface_point(mesh_fn, src, direction, plane_point, plane_normal):
+    """Điểm trên Proxy dưới con trỏ. Tia hụt Proxy thì lấy điểm trên Proxy gần nhất
+    với chỗ tia cắt mặt phẳng (qua plane_point, vuông góc hướng nhìn), để kéo ra
+    ngoài viền Proxy Guide vẫn trượt theo chứ không đứng khựng lại."""
+    hit, _ = guide_tool._hit_proxy(mesh_fn, src, direction)
+    if hit is not None:
+        return hit
+    point = _ray_plane(src, direction, plane_point, plane_normal)
+    if point is None:
+        return None
+    try:
+        return om2.MPoint(mesh_fn.getClosestPoint(point, om2.MSpace.kWorld)[0])
+    except RuntimeError:
+        return None
+
+
+def _begin_move(view, src, direction, mx, my):
+    """Bấm chuột giữa: lấy các Guide chạm vòng brush (trong phạm vi đang chọn), chụp
+    dáng của từng Guide so với gốc. Cả lần kéo là 1 bước undo."""
+    mesh_fn = guide_tool._get_mesh_fn(_grab.get('get_proxy_mesh'))
+    if mesh_fn is None:
+        return
+    radius = get_radius()
+    guide_display.show_brush(_camera_name(view), mx, my, radius, view,
+                             color=guide_display.MOVE_BRUSH_COLOR)
+    strands, _ = _collect_strands(view, mx, my, radius, mesh_fn,
+                                  only=_brush_scope(), touch_root=True)
+    if not strands:
+        return
+    cam_fn = om2.MFnCamera(view.getCamera())
+    plane_normal = cam_fn.viewDirection(om2.MSpace.kWorld).normal()
+    anchor = _surface_point(mesh_fn, src, direction, strands[0]['orig'][0], plane_normal)
+    if anchor is None:
+        return
+    for strand in strands:
+        root = strand['orig'][0]
+        try:
+            normal = om2.MVector(mesh_fn.getClosestNormal(root, om2.MSpace.kWorld)[0]).normal()
+        except RuntimeError:
+            normal = -plane_normal
+        strand['root'] = root
+        strand['normal'] = normal
+        strand['offsets'] = [p - root for p in strand['orig']]
+    collide_fn, offset = _collide_setup(mesh_fn)
+    _grab.update({
+        'mode': 'move',
+        'strands': strands,
+        'proxy_fn': mesh_fn,
+        'mesh_fn': collide_fn,
+        'offset': offset,
+        'last': anchor,
+        'plane_normal': plane_normal,
+    })
+    guide_display.set_preview([s['guide'] for s in strands])
+    cmds.undoInfo(openChunk=True, chunkName='MT_MoveGuide')
+    _grab['chunk_open'] = True
+
+
+def _move_strand(strand, step, mesh_fn, collide_fn, offset):
+    """Dời gốc Guide thêm một đoạn step rồi đưa gốc về điểm gần nhất trên Proxy; dáng
+    Guide xoay từ pháp tuyến lúc bấm sang pháp tuyến ở chỗ mới. Trả về vị trí CV mới."""
+    target = strand['root'] + step
+    try:
+        closest, normal, _ = mesh_fn.getClosestPointAndNormal(target, om2.MSpace.kWorld)
+    except RuntimeError:
+        return None
+    root = om2.MPoint(closest)
+    normal = om2.MVector(normal).normal()
+    quat = om2.MQuaternion(strand['normal'], normal)
+    points = [root]
+    for offset_vec in strand['offsets'][1:]:
+        point = root + offset_vec.rotateBy(quat)
+        if collide_fn is not None:
+            point = _push_out(collide_fn, point, offset)
+        points.append(point)
+    strand['root'] = root
+    return points
+
+
+def _drag_move(view, src, direction, mx, my):
+    guide_display.show_brush(_camera_name(view), mx, my, get_radius(), view,
+                             color=guide_display.MOVE_BRUSH_COLOR)
+    mesh_fn = _grab['proxy_fn']
+    current = _surface_point(mesh_fn, src, direction, _grab['last'], _grab['plane_normal'])
+    if current is None:
+        return
+    # Dời từng chút theo con trỏ trên bề mặt: trên mặt cong (đầu) gốc vẫn bám sát Proxy
+    step = current - _grab['last']
+    if step.length() < 1e-9:
+        return
+    _grab['last'] = current
+    for strand in _grab['strands']:
+        shape = strand['shape']
+        if not cmds.objExists(shape):
+            continue
+        points = _move_strand(strand, step, mesh_fn, _grab['mesh_fn'], _grab['offset'])
+        if points is None:
+            continue
+        for i, point in enumerate(points):
+            cmds.xform('{0}.cv[{1}]'.format(shape, i), worldSpace=True,
+                       translation=(point.x, point.y, point.z))
+        root = points[0]
+        cmds.xform(strand['guide'], pivots=(root.x, root.y, root.z), worldSpace=True)
+    cmds.refresh(currentView=True, force=True)
+
+
+def _collide_setup(mesh_fn):
+    """(mesh dùng để đẩy CV ra khỏi Proxy, khoảng đẩy); tắt "Không đâm vào Proxy"
+    hoặc chưa có Proxy thì mesh là None."""
+    if mesh_fn is None or not guide_display.get_setting('grabCollide'):
+        return None, 0.0
+    box = cmds.exactWorldBoundingBox(mesh_fn.fullPathName())
+    diagonal = om2.MPoint(box[0], box[1], box[2]).distanceTo(om2.MPoint(box[3], box[4], box[5]))
+    return mesh_fn, diagonal * COLLIDE_OFFSET_RATIO
+
+
+def _begin_relax(view, mx, my):
+    """Giữ Shift + chuột trái: relax CV trong vòng brush, cả lần kéo là 1 bước undo."""
+    mesh_fn = guide_tool._get_mesh_fn(_grab.get('get_proxy_mesh'))
+    collide_fn, offset = _collide_setup(mesh_fn)
+    _grab.update({
+        'mode': 'relax',
+        'proxy_fn': mesh_fn,
+        'mesh_fn': collide_fn,
+        'offset': offset,
+        'keep_length': bool(guide_display.get_setting('grabKeepLength')),
+        'relax_guides': [],
+        'scope': _brush_scope(),
+    })
+    cmds.undoInfo(openChunk=True, chunkName='MT_RelaxGuide')
+    _grab['chunk_open'] = True
+    _relax_step(view, mx, my)
+
+
+def _relax_step(view, mx, my):
+    """Một bước relax tại vị trí brush (mx, my). Trả về số Guide bị relax."""
+    radius = get_radius()
+    guide_display.show_brush(_camera_name(view), mx, my, radius, view,
+                             color=guide_display.RELAX_BRUSH_COLOR)
+    strands, _ = _collect_strands(view, mx, my, radius, _grab.get('proxy_fn'),
+                                  only=_grab.get('scope'))
+    touched = _grab.setdefault('relax_guides', [])
+    added = False
+    for strand in strands:
+        points = _relax_strand(strand, RELAX_STRENGTH, _grab['keep_length'],
+                               _grab['mesh_fn'], _grab['offset'])
+        _apply_strand(strand, points)
+        if strand['guide'] not in touched:
+            touched.append(strand['guide'])
+            added = True
+    if added:
+        # Hiện chấm ở mọi CV của các Guide đã relax trong lần kéo này
+        guide_display.set_preview(touched)
+    return len(strands)
+
+
+def _drag_relax(view, mx, my):
+    _relax_step(view, mx, my)
+    cmds.refresh(currentView=True, force=True)
 
 
 def _begin_grab(view, src, direction, mx, my):
     mesh_fn = guide_tool._get_mesh_fn(_grab.get('get_proxy_mesh'))
     radius = get_radius()
     guide_display.show_brush(_camera_name(view), mx, my, radius, view)
-    strands, curve_point = _collect_strands(view, mx, my, radius, mesh_fn)
+    strands, curve_point = _collect_strands(view, mx, my, radius, mesh_fn, only=_brush_scope())
     if not strands:
         return
     cam_fn = om2.MFnCamera(view.getCamera())
@@ -425,18 +803,12 @@ def _begin_grab(view, src, direction, mx, my):
     if start is None:
         return
 
-    offset = 0.0
-    if mesh_fn is not None and guide_display.get_setting('grabCollide'):
-        box = cmds.exactWorldBoundingBox(mesh_fn.fullPathName())
-        diagonal = om2.MPoint(box[0], box[1], box[2]).distanceTo(om2.MPoint(box[3], box[4], box[5]))
-        offset = diagonal * COLLIDE_OFFSET_RATIO
-    else:
-        mesh_fn = None
+    collide_fn, offset = _collide_setup(mesh_fn)
 
     _grab.update({
         'mode': 'grab',
         'strands': strands,
-        'mesh_fn': mesh_fn,
+        'mesh_fn': collide_fn,
         'offset': offset,
         'keep_length': bool(guide_display.get_setting('grabKeepLength')),
         'plane_point': plane_point,
@@ -449,12 +821,40 @@ def _begin_grab(view, src, direction, mx, my):
     _grab['chunk_open'] = True
 
 
-def _press(button, view, src, direction, mx, my):
-    """Giữ B + chuột trái (như bút Sculpt của Maya) hoặc chuột giữa: đổi cỡ brush.
-    Chuột trái: kéo Guide."""
-    if button == 2 or (button == 1 and _grab.get('resize_key')):
-        _begin_resize(view, mx, my)
-    elif button == 1:
+def _action(shift, ctrl):
+    """Việc của chuột trái theo phím đang giữ."""
+    if ctrl and shift:
+        return 'select'
+    if ctrl:
+        return 'deselect'
+    if shift:
+        return 'relax'
+    return 'grab'
+
+
+def _action_color(action):
+    return {
+        'relax': guide_display.RELAX_BRUSH_COLOR,
+        'select': guide_display.SELECT_BRUSH_COLOR,
+        'deselect': guide_display.DESELECT_BRUSH_COLOR,
+    }.get(action, guide_display.BRUSH_COLOR)
+
+
+def _press(button, view, src, direction, mx, my, action='grab'):
+    """Giữ B + chuột trái (như bút Sculpt của Maya): đổi cỡ brush. Chuột giữa: dời
+    Guide trên bề mặt Proxy. Chuột trái: kéo Guide; Shift: relax CV; Ctrl: bỏ chọn;
+    Ctrl + Shift: chọn thêm."""
+    if button == 2:
+        _begin_move(view, src, direction, mx, my)
+    elif button == 1 and _grab.get('resize_key'):
+        _begin_resize(view, mx, my, action)
+    elif button != 1:
+        return
+    elif action == 'relax':
+        _begin_relax(view, mx, my)
+    elif action in ('select', 'deselect'):
+        _begin_sweep(view, mx, my, action == 'select')
+    else:
         _begin_grab(view, src, direction, mx, my)
 
 
@@ -462,8 +862,11 @@ def _on_press():
     try:
         _end_stroke()
         button = cmds.draggerContext(CONTEXT_NAME, query=True, button=True)
+        # getModifiers: Shift = 1, Ctrl = 4 (đọc thẳng bàn phím, nhận cả Ctrl + Shift)
+        mods = cmds.getModifiers()
+        action = _action(bool(mods & 1), bool(mods & 4))
         view, src, direction, mx, my = _cursor(True)
-        _press(button, view, src, direction, mx, my)
+        _press(button, view, src, direction, mx, my, action)
     except Exception as error:
         cmds.warning("Lỗi Grab Guide: {0}".format(error))
         _end_stroke()
@@ -498,6 +901,12 @@ def _on_drag():
         view, src, direction, mx, my = _cursor(False)
         if mode == 'resize':
             _drag_resize(view, mx)
+        elif mode == 'relax':
+            _drag_relax(view, mx, my)
+        elif mode in ('select', 'deselect'):
+            _drag_sweep(view, mx, my)
+        elif mode == 'move':
+            _drag_move(view, src, direction, mx, my)
         else:
             _drag_grab(view, src, direction, mx, my)
     except Exception as error:
@@ -506,14 +915,15 @@ def _on_drag():
 
 def _on_release():
     if _grab.get('mode') == 'resize':
+        select = _grab.get('resize_select', False)
         if _grab.get('radius'):
-            value = set_radius(_grab['radius'])
-            if cmds.floatSliderGrp('mt_grab_radius', exists=True):
-                cmds.floatSliderGrp('mt_grab_radius', edit=True, value=value)
+            value = set_radius(_grab['radius'], select)
+            # Cập nhật slider ở cửa sổ tool và ở bảng Tool Settings
+            guide_display.sync_controls(RADIUS_SETTINGS[bool(select)], value)
             _grab['radius'] = None
         # Thả chuột thì bỏ số bán kính, vòng brush vẫn ở chỗ cũ
         try:
-            _show_resize(_grab['view'], get_radius(), label=False)
+            _show_resize(_grab['view'], get_radius(select), label=False)
         except (KeyError, RuntimeError):
             pass
     _end_stroke()
@@ -567,13 +977,18 @@ if QtCore is not None:
                 ratio = 1.0
             x = pos.x() * ratio
             y = view.portHeight() - pos.y() * ratio
-            guide_display.show_brush(_camera_name(view), x, y, get_radius(), view)
+            action = _hover_action(event.modifiers())
+            guide_display.show_brush(_camera_name(view), x, y,
+                                     get_radius(_is_select_action(action)), view,
+                                     color=_action_color(action))
 
     class _ResizeKeyFilter(QtCore.QObject):
         """Bắt phím B của cả ứng dụng: giữ B thì kéo chuột trái để đổi cỡ brush.
 
         Phím B bị chặn lại (không chạy hotkey B của Maya) trong lúc dùng Grab Guide,
-        trừ khi đang gõ chữ vào ô nhập hoặc có giữ Ctrl, Shift, Alt.
+        trừ khi đang gõ chữ vào ô nhập hoặc có giữ Alt. Giữ thêm Ctrl (hoặc Ctrl + Shift)
+        thì đổi cỡ bút quét chọn; nhận B dù nhấn trước hay sau Ctrl vì việc nào được
+        đổi cỡ chỉ xét lúc bấm chuột.
         """
 
         KEY_EVENTS = (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress,
@@ -586,13 +1001,29 @@ if QtCore is not None:
                     # Chuyển sang cửa sổ khác lúc đang giữ B thì sẽ không nhận được lúc nhả
                     _grab['resize_key'] = False
                     return False
+                if kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease) \
+                        and event.key() in (QtCore.Qt.Key_Shift, QtCore.Qt.Key_Control):
+                    # Nhấn/nhả Shift, Ctrl khi chưa kéo: đổi màu vòng brush ngay, không chờ
+                    # di chuột. Trạng thái của chính phím vừa nhấn lấy theo loại sự kiện vì
+                    # Qt đảo cờ của phím đó trong event.modifiers().
+                    if not _grab.get('mode') and not event.isAutoRepeat():
+                        shift, ctrl = _modifier_flags(event.modifiers())
+                        pressed = kind == QtCore.QEvent.KeyPress
+                        if event.key() == QtCore.Qt.Key_Shift:
+                            shift = pressed
+                        else:
+                            ctrl = pressed
+                        action = _action(shift, ctrl)
+                        guide_display.set_brush_color(_action_color(action),
+                                                      radius=get_radius(_is_select_action(action)))
+                    return False
                 if kind not in self.KEY_EVENTS or event.key() != QtCore.Qt.Key_B:
                     return False
                 if kind == QtCore.QEvent.KeyRelease:
                     if not event.isAutoRepeat():
                         _grab['resize_key'] = False
                     return False
-                if event.modifiers() != QtCore.Qt.NoModifier or _typing():
+                if _has_alt(event.modifiers()) or _typing():
                     return False
                 if kind == QtCore.QEvent.ShortcutOverride:
                     # Nhận trước để Maya không coi B là phím tắt
@@ -602,6 +1033,33 @@ if QtCore is not None:
                 return True
             except Exception:
                 return False
+
+
+def _modifier_flags(modifiers):
+    """(đang giữ Shift, đang giữ Ctrl) từ cờ phím của Qt."""
+    try:
+        return (bool(modifiers & QtCore.Qt.ShiftModifier),
+                bool(modifiers & QtCore.Qt.ControlModifier))
+    except TypeError:
+        return False, False
+
+
+def _has_alt(modifiers):
+    try:
+        return bool(modifiers & (QtCore.Qt.AltModifier | QtCore.Qt.MetaModifier))
+    except TypeError:
+        return False
+
+
+def _hover_action(modifiers):
+    """Việc của chuột trái theo phím đang giữ khi rê chuột (quyết định màu và cỡ vòng)."""
+    shift, ctrl = _modifier_flags(modifiers)
+    return _action(shift, ctrl)
+
+
+def _hover_color(modifiers):
+    """Màu vòng brush theo phím đang giữ: vàng kéo, xanh lơ relax, đỏ bỏ chọn, xanh lá chọn thêm."""
+    return _action_color(_hover_action(modifiers))
 
 
 def _typing():
@@ -679,12 +1137,13 @@ def start_tool(get_proxy_mesh):
         space='world',
         projection='viewPlane',
         cursor='crossHair',
+        image1=guide_display.icon_path(ICON_NAME),
         name=CONTEXT_NAME,
     )
     cmds.setToolTo(CONTEXT_NAME)
     try:
         cmds.inViewMessage(
-            assistMessage="Kéo chuột trái để uốn Guide, gốc giữ nguyên - giữ B + kéo chuột trái sang ngang để đổi cỡ brush - Q để thoát",
+            assistMessage="Kéo chuột trái để uốn Guide (đang chọn Guide thì chỉ uốn Guide đó) - Shift + kéo: relax CV - Ctrl + kéo: bỏ chọn - Ctrl + Shift + kéo: chọn thêm - chuột giữa: dời Guide trên Proxy - giữ B + kéo ngang: cỡ brush (Ctrl + B: cỡ bút chọn) - Q để thoát",
             position='topCenter',
             fade=True,
         )

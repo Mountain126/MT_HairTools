@@ -854,14 +854,19 @@ def cluster_offsets(shape, table, length=None):
         if info is None or not 0 <= info[0] < len(LAYERS):
             continue
         layer, slot, seed = info
-        template = pick_template(table[layer], length, layer_pick(seed))
+        template = _card_template(node, table, layer, length, seed)
         base, step = None, None
         for item in table[layer]:
             if item[0] == template and len(item) > 3 and item[2] > 1e-9:
                 base, step = item[2], item[3]
+        if base is None and template and _mesh_shape(template):
+            # Lớp đã bỏ mẫu nhưng thẻ còn giữ mẫu cũ: đo trực tiếp mẫu đó
+            size = _template_size(template)
+            if size[1] > 1e-9:
+                base, step = size[1], size[2]
         plane = base is None
         if plane:
-            # Mẫu đã bị bỏ hoặc xoá: node dựng plane theo Width
+            # Thẻ không còn mẫu (chưa kịp xoá): node dựng plane theo Width
             base = max(0.0, cmds.getAttr(node + '.width'))
             step = 1.0 / max(1, cmds.getAttr(node + '.rows'))
         if curvature is None:
@@ -902,9 +907,46 @@ def layer_values(offset=0.0):
 
 
 def _template_table():
-    """[[(mẫu, chiều dài, bề ngang, khoảng cách hàng)] x 4 lớp]."""
-    return [[(t,) + tuple(_template_size(t)) for t in layer_templates(i)]
+    """[[(mẫu, chiều dài, bề ngang, khoảng cách hàng)] x 4 lớp]. Chỉ tính mẫu còn shape mesh:
+    lớp không có mẫu nào dùng được thì không có thẻ (không dựng plane thay thế)."""
+    return [[(t,) + tuple(_template_size(t)) for t in layer_templates(i) if _mesh_shape(t)]
             for i in range(len(LAYERS))]
+
+
+def _card_template(node, table, layer, length, seed):
+    """Mẫu của một thẻ nhiều lớp: chọn trong các mẫu của lớp theo seed. Lớp đã bỏ mẫu (nút x)
+    thì thẻ giữ mẫu đang dùng, không bị gỡ mẫu thành plane. None: thẻ không còn mẫu nào."""
+    template = pick_template(table[layer], length, layer_pick(seed))
+    if template is None:
+        template = _node_template(node)
+    return template
+
+
+def _delete_card(node):
+    """Xoá một card (mesh và node). Group card không còn card nào thì đưa Curve ra khỏi group."""
+    group = card_group_of(node)
+    mesh = card_mesh(node)
+    if mesh:
+        _lock_transform(mesh, False)
+        cmds.delete(mesh)
+    if cmds.objExists(node):
+        cmds.delete(node)
+    if group and cmds.objExists(group) and not _group_cards(group):
+        _ungroup(group)
+
+
+def _drop_empty_cards(pairs, table):
+    """Xoá thẻ nhiều lớp không còn mẫu (lớp chưa gán mẫu và thẻ cũng không nối mẫu nào, ví dụ
+    mẫu đã bị xoá khỏi scene) thay vì để node dựng plane. Trả về các cặp (node, mesh) còn lại."""
+    out = []
+    for node, mesh in pairs:
+        info = card_layer(mesh)
+        if info is not None and 0 <= info[0] < len(LAYERS) and not table[info[0]] \
+                and not _node_template(node):
+            _delete_card(node)
+        else:
+            out.append((node, mesh))
+    return out
 
 
 def _node_offset(node, table, cache=None, length=None):
@@ -944,7 +986,7 @@ def _apply_layer(node, mesh, table, length=None, cache=None, offset=None):
     if offset is None:
         offset = _node_offset(node, table, cache, length)
     _set_values(node, layer_values(offset))
-    template = pick_template(table[layer], length, layer_pick(seed))
+    template = _card_template(node, table, layer, length, seed)
     if template != _node_template(node):
         _connect_template(node, template)
         _assign_material(mesh, template)
@@ -1027,6 +1069,7 @@ def apply_layers(pairs=None):
     cache = {}
     cmds.undoInfo(openChunk=True, chunkName=LAYER_CHUNK)
     try:
+        pairs = _drop_empty_cards(pairs, table)
         for node, mesh in pairs:
             _apply_layer(node, mesh, table, cache=cache)
     finally:
@@ -1058,7 +1101,7 @@ def set_layer_templates(layer, templates):
         _set_layer_templates(layer, templates)
         table = _template_table()
         cache = {}
-        for node, mesh in pairs + others:
+        for node, mesh in _drop_empty_cards(pairs + others, table):
             _apply_layer(node, mesh, table, cache=cache)
     finally:
         cmds.undoInfo(closeChunk=True)

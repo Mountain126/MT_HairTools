@@ -52,9 +52,6 @@ def create_guide(*args, **kwargs):
     update_guide_mode_button()
     return result
 
-def duplicate_curves(*args):
-    return logic.duplicate_curves()
-
 def grab_guide(*args, **kwargs):
     result = logic.grab_guide()
     update_guide_mode_button()
@@ -238,6 +235,9 @@ def paint_density_mask(*args):
 def import_density_mask(*args):
     return logic.import_density_mask()
 
+def export_density_mask(*args):
+    return logic.export_density_mask()
+
 def fill_density_mask(value):
     return logic.fill_density_mask(value)
 
@@ -251,8 +251,16 @@ def delete_density_mask(*args):
     return logic.delete_density_mask()
 
 def build_mask_menu(parent, button):
-    """Menu thao tác nhanh trên Density Mask, mở bằng chuột trái hoặc chuột phải."""
+    """Menu thao tác trên Density Mask (nút Mask Tools), mở bằng chuột trái hoặc chuột phải:
+    nhập, xuất ảnh Mask rồi tới các thao tác sửa nhanh."""
     cmds.popupMenu(button=button, parent=parent)
+    cmds.menuItem(label="Import Mask (nhập ảnh greyscale theo UV)",
+                  annotation="Nhập ảnh greyscale vào Density Mask theo UV của Proxy (trắng sinh nhiều, đen không sinh)\nNhập xong có thể Paint Mask để tô thêm",
+                  command=import_density_mask)
+    cmds.menuItem(label="Export Mask (lưu ra ảnh greyscale theo UV)",
+                  annotation="Lưu Density Mask ra ảnh TIFF, JPEG hoặc IFF theo UV của Proxy\nNhập lại bằng Import Mask ra đúng Mask",
+                  command=export_density_mask)
+    cmds.menuItem(divider=True)
     cmds.menuItem(label="Fill trắng (sinh Curve ở mọi chỗ)", command=lambda _: fill_density_mask(1.0))
     cmds.menuItem(label="Fill đen (xoá vùng đã tô)", command=lambda _: fill_density_mask(0.0))
     cmds.menuItem(label="Invert (đảo trắng đen)", command=invert_density_mask)
@@ -267,14 +275,85 @@ def align_and_deform_curves(*args, **kwargs):
 def color01(r, g, b):
     return (r/255.0, g/255.0, b/255.0)
 
-# Kích thước cố định khít với UI (không dùng scrollLayout)
-winWidth = 380 
-winHeight = 730 
+# Nội dung rộng khoảng 380px (2 nút btn_W đứng cạnh nhau), cộng thêm chỗ cho thanh cuộn dọc
+SCROLLBAR_W = 16
+winWidth = 380 + SCROLLBAR_W
+winHeight = 730
 btn_H = 26
-btn_W = 168 # Kích thước chính xác cho 2 nút đứng cạnh nhau trong cửa sổ 380px
+btn_W = 168 # Kích thước chính xác cho 2 nút đứng cạnh nhau trong nội dung rộng 380px
+
+WIN_NAME = "MTHairToolsUI"
+SCROLL_NAME = "mt_hair_tools_scroll"
+
+
+def _qt_widgets():
+    """(QtWidgets, wrapInstance): thử PySide6 (Maya 2025+) rồi lùi về PySide2 (Maya 2017-2024)."""
+    try:
+        from shiboken6 import wrapInstance
+        from PySide6 import QtWidgets
+    except ImportError:
+        from shiboken2 import wrapInstance
+        from PySide2 import QtWidgets
+    return QtWidgets, wrapInstance
+
+
+def _window_parts():
+    """(cửa sổ, QScrollArea) dạng widget Qt của cửa sổ tool, None nếu không lấy được."""
+    try:
+        import maya.OpenMayaUI as omui
+        QtWidgets, wrapInstance = _qt_widgets()
+        win_ptr = omui.MQtUtil.findWindow(WIN_NAME)
+        scroll_ptr = omui.MQtUtil.findLayout(SCROLL_NAME)
+        if win_ptr is None or scroll_ptr is None:
+            return None
+        window = wrapInstance(int(win_ptr), QtWidgets.QWidget)
+        scroll = wrapInstance(int(scroll_ptr), QtWidgets.QWidget)
+        if not isinstance(scroll, QtWidgets.QScrollArea):
+            scroll = scroll.findChild(QtWidgets.QScrollArea)
+        if scroll is None or scroll.widget() is None:
+            return None
+        return window, scroll
+    except Exception:
+        return None
+
+
+def _needed_size(window, scroll):
+    """(rộng, cao) cửa sổ cần để hiện trọn nội dung đang mở, luôn chừa chỗ cho thanh cuộn dọc.
+    Đo bằng điểm ảnh Qt nên đúng cả khi Maya đang phóng to giao diện (125%, 150%...)."""
+    content = scroll.widget().minimumSizeHint()
+    bar = scroll.verticalScrollBar().sizeHint().width()
+    frame = 2 * scroll.frameWidth()
+    width = (window.width() - scroll.width()) + frame + bar + content.width()
+    height = (window.height() - scroll.height()) + frame + content.height()
+    return width, height
+
+
+def fit_window(fix_min_height=False):
+    """Cửa sổ tự nới ngang cho vừa nội dung (mở mục có dòng chữ dài), không bao giờ cắt nút.
+    fix_min_height: đặt chiều cao tối thiểu bằng chiều cao nội dung lúc này (lúc mới mở cửa sổ:
+    mục 1 mở, các mục khác thu gọn), kéo nhỏ cửa sổ không co dưới mức đó; nội dung dài hơn
+    cửa sổ thì cuộn dọc. Không có Qt thì bỏ qua (thanh cuộn ngang của scrollLayout thay thế)."""
+    parts = _window_parts()
+    if parts is None:
+        return
+    window, scroll = parts
+    try:
+        width, height = _needed_size(window, scroll)
+        min_height = height if fix_min_height else window.minimumHeight()
+        window.setMinimumSize(width, min_height)
+        if window.width() < width or window.height() < min_height:
+            window.resize(max(window.width(), width), max(window.height(), min_height))
+    except Exception:
+        pass
+
+
+def _fit_window_later(*args):
+    """Mở hoặc thu gọn một mục: chờ Maya dàn lại layout xong rồi mới đo."""
+    cmds.evalDeferred(lambda: fit_window(), lowestPriority=True)
+
 
 def show_ui():
-    win_name = "MTHairToolsUI"
+    win_name = WIN_NAME
     if cmds.window(win_name, exists=True): 
         cmds.deleteUI(win_name)
     # Maya nhớ kích thước cửa sổ lần trước: giữ chiều cao và vị trí, chỉ đưa chiều rộng
@@ -284,6 +363,8 @@ def show_ui():
         
     window = cmds.window(win_name, title="MT Hair Tools", widthHeight=(winWidth, winHeight), sizeable=True)
 
+    # Cuộn dọc khi các mục mở ra dài hơn cửa sổ
+    cmds.scrollLayout(SCROLL_NAME, childResizable=True, verticalScrollBarThickness=SCROLLBAR_W)
     # Căn lề padding hai bên cực kỳ sạch sẽ
     column_main = cmds.columnLayout(adjustableColumn=True, columnAttach=('both', 8), rowSpacing=6)
     
@@ -292,11 +373,12 @@ def show_ui():
     # ----------------------------------------
     # 1. Nhóm Proxy Mesh Tools
     # ----------------------------------------
-    proxy_frame = cmds.frameLayout(label=" 1. Proxy Mesh ", collapsable=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
+    # Mặc định chỉ mở nhóm 1, các nhóm khác thu gọn sẵn
+    proxy_frame = cmds.frameLayout(label=" 1. Proxy Mesh ", collapsable=True, collapse=False, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=proxy_frame, rowSpacing=6)
-    
+
     cmds.text(label="Đầu tiên hãy chọn 1 Object và Set Proxy Mesh\n(LƯU Ý: Object cần phải được Freeze Transform trước!!!)", align="center", font="boldLabelFont")
-    
+
     # Giải pháp linh hoạt không đè: Nút có width cứng, TextField tự co giãn
     cmds.rowLayout(numberOfColumns=2, adjustableColumn=2, columnAlign=(1, 'center'))
     cmds.button(label="Set Proxy Mesh", w=130, h=btn_H,bgc=color01(238, 137, 38), annotation="Chỉ cần chọn Set Proxy 1 lần và Save File\nLần sau mở lại Maya không cần chọn lại nữa",command=lambda _: set_proxy())
@@ -305,21 +387,67 @@ def show_ui():
     cmds.button(label="Clear Proxy Mesh", h=btn_H, annotation="Loại bỏ mesh Proxy",command=lambda _: clear_proxy())
     cmds.setParent('..')
 
-    cmds.separator(h=2, style='in')
-    cmds.text(label="Sau khi đã chọn Mesh Proxy\nCó thể thực hiện Snap Curve theo bề mặt Proxy", align="left", font="boldLabelFont") 
+    # ----------------------------------------
+    # 2. Nhóm Edit Curves: Snap, đổi số CV, Grab, dùng cho Guide lẫn Curve thường
+    # (Guide Mode ON: Grab và ô CVs tác động Guide, OFF: tác động Curve thường)
+    # ----------------------------------------
+    edit_frame = cmds.frameLayout(label=" 2. Edit Curves ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
+    cmds.columnLayout(adjustableColumn=True, parent=edit_frame, rowSpacing=6)
+    cmds.text(label="Sau khi đã Set Proxy Mesh\nCó thể Snap Curve theo bề mặt Proxy", align="left", font="boldLabelFont")
     # Hai nút chia đôi chính xác
     cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
-    cmds.button(label="Snap Cur2Prx", h=btn_H,annotation="Snap cả đường Curve", command=lambda _: snap_curve())
-    cmds.button(label="Snap cv[0]2Prx", h=btn_H, annotation="Chỉ Snap điểm gốc của Curve", command=lambda _: snap_cv0())
+    cmds.button(label="Snap Cur2Prx", h=btn_H, annotation="Snap cả đường Curve\nPhím tắt mặc định: Alt + 3", command=lambda _: snap_curve())
+    cmds.button(label="Snap cv[0]2Prx", h=btn_H, annotation="Chỉ Snap điểm gốc của Curve\nPhím tắt mặc định: Alt + 4", command=lambda _: snap_cv0())
     cmds.setParent('..')
-    
-    cmds.text(label="Phím tắt mặc định (có thể gán lại phím tắt khác trong Hotkeys):\nAlt + 3 (Snap Cur2Prx)\nAlt + 4 (Snap cv[0]2Prx)", align="left", font="obliqueLabelFont")
+
+    cmds.separator(h=2, style='in')
+    cmds.intSliderGrp('mt_guide_cvs', label='CVs            ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=logic.get_guide_display_setting('guideCVs'), step=1, columnWidth3=(85, 45, 150),
+                      annotation="Không chọn curve: số CV của Guide cắm mới và Curve Generate\nĐang chọn curve: kéo để đổi số CV ngay, giữ gốc và ngọn\n" + ("Đổi mọi curve đang chọn (Guide lẫn Curve thường)" if not logic.guide_mode_enabled() else "Guide Mode ON: đổi Guide đang chọn - Guide Mode OFF: đổi Curve thường đang chọn") + "\nCurve Generate vẫn bám Guide, phần chỉnh tay được giữ",
+                      dragCommand=lambda v: logic.rebuild_guides_drag(v),
+                      changeCommand=lambda v: logic.rebuild_guides_change(v))
+    cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
+    cmds.button(label="Grab", h=btn_H,
+                annotation="Uốn dáng Guide hoặc Curve bằng brush (giống Grab của Sculpt)\nPhím tắt mặc định: Alt + 5\n" + ("Không chọn gì: uốn Guide - Đang chọn: chỉ uốn các curve đang chọn (Guide lẫn Curve thường)\n" if not logic.guide_mode_enabled() else "Guide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường (Curve Generate, Curve vẽ tay)\nĐổi Guide Mode ngay trong lúc đang Grab, không cần thoát tool\n") + "Kéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc giữ nguyên trên Proxy\nShift + kéo chuột trái: relax CV (dàn CV cách đều, giữ dáng)\nĐang chọn Guide (Curve) thì chỉ tác động các curve đó\nCtrl + kéo: bỏ chọn curve quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời curve trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
+                command=lambda _: grab_guide())
+    if logic.guide_mode_enabled():
+        guide_mode_btn = cmds.button('mt_guide_mode_btn', label="Guide Mode: ON", h=btn_H,
+                                     annotation="Chọn đối tượng cho Grab và ô CVs\nBật: chọn và chỉnh được Guide, Curve thường chuyển màu xám, không chọn được\nTắt: ẩn mọi Guide, chỉ còn thấy và chỉnh Curve thường (Guide ẩn vẫn điều khiển Curve Generate)\nCreate Guide tự bật Guide Mode\nChuột phải: Clear Guides (bỏ thẻ Guide của mọi Guide)",
+                                     command=toggle_guide_mode)
+        cmds.popupMenu(button=3, parent=guide_mode_btn)
+        cmds.menuItem(label="Clear Guides (bỏ thẻ Guide của mọi Guide)", command=confirm_clear_guides)
+        cmds.setParent('..', menu=True)
+    else:
+        # Tạm bỏ Guide Mode: Guide và Curve cùng chọn được, chỗ nút cũ dành cho Clear Guides
+        cmds.button('mt_guide_mode_btn', label="Clear Guides", h=btn_H, bgc=color01(93, 93, 93),
+                    annotation="Bỏ thẻ Guide của mọi Guide (thành curve thường), có hỏi lại trước khi làm\nGuide Mode đang tạm bỏ: Guide và Curve cùng hiện, cùng chọn được",
+                    command=confirm_clear_guides)
     cmds.setParent('..')
-    
+
+    # Thiết lập của Grab (lưu bằng optionVar)
+    cmds.floatSliderGrp('mt_grab_radius', label='Grab Radius    ', field=True, minValue=10.0, maxValue=300.0, fieldMinValue=5.0, fieldMaxValue=1000.0, precision=0, value=logic.get_guide_display_setting('grabRadius'), columnWidth3=(85, 45, 150),
+                        annotation="Bán kính vòng brush của Grab Guide (pixel)\nKhi đang Grab: giữ B rồi kéo chuột trái sang ngang để đổi nhanh",
+                        dragCommand=lambda v: logic.change_grab_radius(v),
+                        changeCommand=lambda v: logic.change_grab_radius(v))
+    cmds.floatSliderGrp('mt_grab_select_radius', label='Select Radius  ', field=True, minValue=5.0, maxValue=200.0, fieldMinValue=5.0, fieldMaxValue=1000.0, precision=0, value=logic.get_guide_display_setting('grabSelectRadius'), columnWidth3=(85, 45, 150),
+                        annotation="Bán kính vòng brush khi giữ Ctrl (bỏ chọn Guide) hoặc Ctrl + Shift (chọn thêm Guide), tính bằng pixel\nKhi đang Grab: giữ Ctrl + B rồi kéo chuột trái sang ngang để đổi nhanh",
+                        dragCommand=lambda v: logic.change_grab_select_radius(v),
+                        changeCommand=lambda v: logic.change_grab_select_radius(v))
+    cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
+    cmds.checkBox('mt_grab_keep_length', label="Giữ độ dài", value=bool(logic.get_guide_display_setting('grabKeepLength')),
+                  annotation="Grab chỉ uốn Guide (Curve), không làm dài ra hay ngắn lại\nTắt: kéo được dài ra, gốc vẫn giữ trên Proxy (Shift + kéo để relax lại CV)",
+                  changeCommand=lambda v: logic.set_grab_option('grabKeepLength', v))
+    cmds.checkBox('mt_grab_collide', label="Không đâm vào Proxy", value=bool(logic.get_guide_display_setting('grabCollide')),
+                  annotation="CV bị kéo chìm vào Proxy được đẩy ra ngoài bề mặt",
+                  changeCommand=lambda v: logic.set_grab_option('grabCollide', v))
+    cmds.setParent('..')
+    cmds.text(label="Phím tắt mặc định (có thể gán lại phím tắt khác trong Hotkeys):\nAlt + 3 (Snap Cur2Prx)\nAlt + 4 (Snap cv[0]2Prx)\nAlt + 5 (Grab)", align="left", font="obliqueLabelFont")
+    update_guide_mode_button()
+    cmds.setParent('..')
+
     # ----------------------------------------
-    # 2. Nhóm Flip Curves
+    # 3. Nhóm Flip Curves
     # ----------------------------------------
-    flip_frame = cmds.frameLayout(label=" 2. Flip Curves Keep Form", collapsable=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
+    flip_frame = cmds.frameLayout(label=" 3. Flip Curves Keep Form", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=flip_frame, rowSpacing=6)
     cmds.text(
         label="Chọn Curve, bật các trục cần lật rồi nhấn Flip Keep Form.",
@@ -383,9 +511,9 @@ def show_ui():
     cmds.setParent('..')
 
     # ----------------------------------------
-    # 3. Nhóm Guides & Generation
+    # 4. Nhóm Guides & Generation
     # ----------------------------------------
-    guides_frame = cmds.frameLayout(label=" 3. Guides & Generation ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
+    guides_frame = cmds.frameLayout(label=" 4. Guides & Generation ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=guides_frame, rowSpacing=6)
     
     cmds.text(label="Sau khi Set Proxy, bấm Create Guide rồi click lên Proxy để cắm Guide", align="left", font="boldLabelFont")
@@ -398,15 +526,12 @@ def show_ui():
     cmds.separator(h=2, style='in')
     cmds.text(label="Tô Density Mask lên Proxy: trắng sinh nhiều, đen không sinh\nCurve sinh ra lấy dáng và độ dài theo các Guide gần nhất", align="left", font="boldLabelFont")
 
-    cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
+    cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
     cmds.button(label="Paint Mask", h=btn_H,
-                annotation="Chọn Proxy và mở Paint Attributes Tool để tô Density Mask\nValue 1 (trắng): sinh nhiều Curve - Value 0 (đen): không sinh - giá trị giữa: sinh thưa\nĐổi Value, Radius, Opacity, Flood trong bảng Tool Settings - giữ B + kéo chuột để đổi cỡ bút\nChuột phải: Fill, Invert, Smooth, Delete Mask",
+                annotation="Chọn Proxy và bật Paint Attributes Tool để tô Density Mask\nValue 1 (trắng): sinh nhiều Curve - Value 0 (đen): không sinh - giá trị giữa: sinh thưa\nCần đổi Value, Radius, Opacity, Flood thì mở Tool Settings (nhấp đúp icon tool trên Toolbox) - giữ B + kéo chuột để đổi cỡ bút",
                 command=paint_density_mask)
-    build_mask_menu(cmds.button(label="Import Image", h=btn_H,
-                                annotation="Nhập ảnh greyscale vào Density Mask theo UV của Proxy\n(trắng sinh nhiều, đen không sinh), rồi có thể Paint Mask để tô thêm\nChuột phải: Fill, Invert, Smooth, Delete Mask",
-                                command=import_density_mask), 3)
     mask_btn = cmds.button(label="Mask Tools", h=btn_H,
-                           annotation="Bấm để mở menu: Fill trắng, Fill đen, Invert, Smooth, Delete Mask")
+                           annotation="Bấm để mở menu: Import Mask, Export Mask (ảnh greyscale theo UV), Fill trắng, Fill đen, Invert, Smooth, Delete Mask")
     build_mask_menu(mask_btn, 1)
     build_mask_menu(mask_btn, 3)
     cmds.setParent('..')
@@ -442,57 +567,6 @@ def show_ui():
         attachPosition=[(btn_generate, "right", 3, 62), (btn_apply, "left", 3, 62)],
     )
     cmds.setParent('..')
-    cmds.setParent('..')
-
-    # ----------------------------------------
-    # 4. Nhóm Edit Curves: Grab, đổi số CV, Duplicate, dùng cho Guide lẫn Curve thường
-    # (Guide Mode ON: tác động Guide, OFF: tác động Curve thường)
-    # ----------------------------------------
-    edit_frame = cmds.frameLayout(label=" 4. Edit Curves ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
-    cmds.columnLayout(adjustableColumn=True, parent=edit_frame, rowSpacing=6)
-    cmds.intSliderGrp('mt_guide_cvs', label='CVs            ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=logic.get_guide_display_setting('guideCVs'), step=1, columnWidth3=(85, 45, 150),
-                      annotation="Không chọn curve: số CV của Guide cắm mới và Curve Generate\nĐang chọn curve: kéo để đổi số CV ngay, giữ gốc và ngọn\n" + ("Đổi mọi curve đang chọn (Guide lẫn Curve thường)" if not logic.guide_mode_enabled() else "Guide Mode ON: đổi Guide đang chọn - Guide Mode OFF: đổi Curve thường đang chọn") + "\nCurve Generate vẫn bám Guide, phần chỉnh tay được giữ",
-                      dragCommand=lambda v: logic.rebuild_guides_drag(v),
-                      changeCommand=lambda v: logic.rebuild_guides_change(v))
-    cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
-    cmds.button(label="Grab", h=btn_H,
-                annotation="Uốn dáng Guide hoặc Curve bằng brush (giống Grab của Sculpt)\n" + ("Không chọn gì: uốn Guide - Đang chọn: chỉ uốn các curve đang chọn (Guide lẫn Curve thường)\n" if not logic.guide_mode_enabled() else "Guide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường (Curve Generate, Curve vẽ tay)\nĐổi Guide Mode ngay trong lúc đang Grab, không cần thoát tool\n") + "Kéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc giữ nguyên trên Proxy\nShift + kéo chuột trái: relax CV (dàn CV cách đều, giữ dáng)\nĐang chọn Guide (Curve) thì chỉ tác động các curve đó\nCtrl + kéo: bỏ chọn curve quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời curve trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
-                command=lambda _: grab_guide())
-    cmds.button(label="Duplicate", h=btn_H,
-                annotation="Duplicate các curve đang chọn mà vẫn giữ thuộc tính (Ctrl+D của Maya làm mất)\nGuide: bản sao vẫn là Guide\nCurve Generate: bản sao vẫn bám Guide, giữ cả phần chỉnh tay\nBản sao nằm đúng chỗ curve gốc và được chọn sẵn: kéo chuột giữa trong Grab để dời trên Proxy",
-                command=duplicate_curves)
-    if logic.guide_mode_enabled():
-        guide_mode_btn = cmds.button('mt_guide_mode_btn', label="Guide Mode: ON", h=btn_H,
-                                     annotation="Chọn đối tượng cho Grab, ô CVs và Duplicate\nBật: chọn và chỉnh được Guide, Curve thường chuyển màu xám, không chọn được\nTắt: ẩn mọi Guide, chỉ còn thấy và chỉnh Curve thường (Guide ẩn vẫn điều khiển Curve Generate)\nCreate Guide tự bật Guide Mode\nChuột phải: Clear Guides (bỏ thẻ Guide của mọi Guide)",
-                                     command=toggle_guide_mode)
-        cmds.popupMenu(button=3, parent=guide_mode_btn)
-        cmds.menuItem(label="Clear Guides (bỏ thẻ Guide của mọi Guide)", command=confirm_clear_guides)
-        cmds.setParent('..', menu=True)
-    else:
-        # Tạm bỏ Guide Mode: Guide và Curve cùng chọn được, chỗ nút cũ dành cho Clear Guides
-        cmds.button('mt_guide_mode_btn', label="Clear Guides", h=btn_H, bgc=color01(93, 93, 93),
-                    annotation="Bỏ thẻ Guide của mọi Guide (thành curve thường), có hỏi lại trước khi làm\nGuide Mode đang tạm bỏ: Guide và Curve cùng hiện, cùng chọn được",
-                    command=confirm_clear_guides)
-    cmds.setParent('..')
-
-    # Thiết lập của Grab (lưu bằng optionVar)
-    cmds.floatSliderGrp('mt_grab_radius', label='Grab Radius    ', field=True, minValue=10.0, maxValue=300.0, fieldMinValue=5.0, fieldMaxValue=1000.0, precision=0, value=logic.get_guide_display_setting('grabRadius'), columnWidth3=(85, 45, 150),
-                        annotation="Bán kính vòng brush của Grab Guide (pixel)\nKhi đang Grab: giữ B rồi kéo chuột trái sang ngang để đổi nhanh",
-                        dragCommand=lambda v: logic.change_grab_radius(v),
-                        changeCommand=lambda v: logic.change_grab_radius(v))
-    cmds.floatSliderGrp('mt_grab_select_radius', label='Select Radius  ', field=True, minValue=5.0, maxValue=200.0, fieldMinValue=5.0, fieldMaxValue=1000.0, precision=0, value=logic.get_guide_display_setting('grabSelectRadius'), columnWidth3=(85, 45, 150),
-                        annotation="Bán kính vòng brush khi giữ Ctrl (bỏ chọn Guide) hoặc Ctrl + Shift (chọn thêm Guide), tính bằng pixel\nKhi đang Grab: giữ Ctrl + B rồi kéo chuột trái sang ngang để đổi nhanh",
-                        dragCommand=lambda v: logic.change_grab_select_radius(v),
-                        changeCommand=lambda v: logic.change_grab_select_radius(v))
-    cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
-    cmds.checkBox('mt_grab_keep_length', label="Giữ độ dài", value=bool(logic.get_guide_display_setting('grabKeepLength')),
-                  annotation="Grab chỉ uốn Guide (Curve), không làm dài ra hay ngắn lại\nTắt: kéo được dài ra, gốc vẫn giữ trên Proxy (Shift + kéo để relax lại CV)",
-                  changeCommand=lambda v: logic.set_grab_option('grabKeepLength', v))
-    cmds.checkBox('mt_grab_collide', label="Không đâm vào Proxy", value=bool(logic.get_guide_display_setting('grabCollide')),
-                  annotation="CV bị kéo chìm vào Proxy được đẩy ra ngoài bề mặt",
-                  changeCommand=lambda v: logic.set_grab_option('grabCollide', v))
-    cmds.setParent('..')
-    update_guide_mode_button()
     cmds.setParent('..')
 
     # ----------------------------------------
@@ -636,6 +710,12 @@ def show_ui():
     for event in ("SceneOpened", "NewSceneOpened"):
         cmds.scriptJob(event=(event, hair_card_ui.refresh_template), parent=window)
 
+    # Mở, thu gọn mục nào thì cửa sổ đo lại bề ngang
+    for frame in cmds.lsUI(type='frameLayout', long=True) or []:
+        if frame.startswith(win_name + '|'):
+            cmds.frameLayout(frame, edit=True, expandCommand=_fit_window_later, collapseCommand=_fit_window_later)
+
     cmds.showWindow(window)
+    fit_window(fix_min_height=True)
     update_proxy_ui_display()
     logic.start_guide_display()

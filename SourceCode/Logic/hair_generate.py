@@ -193,7 +193,8 @@ def _iter_next(iterator):
 
 
 def paint_mask(shape):
-    """Chọn Proxy và mở Paint Attributes Tool đang tô attr Mask, hiện màu trắng đen."""
+    """Chọn Proxy và bật Paint Attributes Tool đang tô attr Mask, hiện màu trắng đen.
+    Không tự mở bảng Tool Settings: người dùng tự mở khi cần."""
     ensure_mask(shape)
     transform = cmds.listRelatives(shape, parent=True, fullPath=True)[0]
     cmds.select(transform, replace=True)
@@ -209,12 +210,55 @@ def paint_mask(shape):
                             clamp='both', clamplower=0.0, clampupper=1.0)
         except (RuntimeError, TypeError):
             pass
-    # Mở bảng Tool Settings để đổi Value (1 trắng, 0 đen), Radius, Flood
-    try:
-        cmds.toolPropertyWindow()
-    except RuntimeError:
-        pass
     return ctx
+
+
+# Đuôi file và kiểu ảnh của Artisan khi xuất Mask (Maya 2023: kiểu PNG báo lỗi khi xuất)
+EXPORT_TYPES = (('.tif', 'TIFF'), ('.tiff', 'TIFF'), ('.jpg', 'JPEG'), ('.jpeg', 'JPEG'),
+                ('.iff', 'IFF'))
+EXPORT_SIZE = 2048
+
+
+def export_mask_image(shape, path, size=EXPORT_SIZE):
+    """Xuất Mask ra ảnh greyscale vuông size x size theo UV của Proxy (trắng 1, đen 0), cùng
+    quy ước với import_mask_image nên nhập lại ra đúng Mask (sai lệch do ảnh 8 bit).
+
+    Dùng Attribute Maps > Export của Paint Attributes Tool: tạm bật tool trên Proxy rồi trả
+    lại tool và vùng chọn cũ. Đuôi file lạ thì đổi thành .tif. Trả về đường dẫn đã ghi.
+    """
+    if not has_mask(shape):
+        raise RuntimeError(u"Proxy chưa có Density Mask để xuất.")
+    if om2.MFnMesh(_dag_path(shape)).numUVs() == 0:
+        raise RuntimeError(u"Proxy chưa có UV, không xuất ảnh Mask được.")
+    root, ext = os.path.splitext(path)
+    file_type = dict(EXPORT_TYPES).get(ext.lower())
+    if file_type is None:
+        path = root + '.tif' if ext.lower() in ('.png', '') else path + '.tif'
+        file_type = 'TIFF'
+    old_time = os.path.getmtime(path) if os.path.exists(path) else None
+
+    selection = cmds.ls(selection=True, long=True) or []
+    old_ctx = cmds.currentCtx()
+    try:
+        ctx = paint_mask(shape)
+        if not cmds.artAttrCtx(ctx, exists=True):
+            raise RuntimeError(u"Không bật được Paint Attributes Tool để xuất Mask.")
+        cmds.artAttrCtx(ctx, edit=True, exportfiletype=file_type, exportfilemode='luminance',
+                        exportfilesizex=int(size), exportfilesizey=int(size))
+        cmds.artAttrCtx(ctx, edit=True, exportfilesave=path)
+    finally:
+        try:
+            if old_ctx and old_ctx != cmds.currentCtx():
+                cmds.setToolTo(old_ctx)
+        except RuntimeError:
+            pass
+        if selection:
+            cmds.select([s for s in selection if cmds.objExists(s.split('.')[0])], replace=True)
+        else:
+            cmds.select(clear=True)
+    if not os.path.exists(path) or (old_time is not None and os.path.getmtime(path) == old_time):
+        raise RuntimeError(u"Không ghi được ảnh Mask: {}".format(path))
+    return path
 
 
 # ---------------------------------------------------------------------------

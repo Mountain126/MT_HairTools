@@ -206,6 +206,7 @@ def setup_hotkeys():
     hotkeys = [
         ("3", True, "MT_SnapCurve_RTC_NameCmd"),
         ("4", True, "MT_SnapCV0_RTC_NameCmd"),
+        ("5", True, "MT_GrabGuide_RTC_NameCmd"),
         ("0", False, "MT_SelectionCounterUI_RTC_NameCmd"),
     ]
     for key, use_alt, name_cmd in hotkeys:
@@ -228,6 +229,7 @@ def setup_runtime_commands():
         "MT_SetProxy_RTC": "set_proxy",
         "MT_SnapCurve_RTC": "snap_curve",
         "MT_SnapCV0_RTC": "snap_cv0",
+        "MT_GrabGuide_RTC": "grab_guide",
         "MT_SetGuides_RTC": "set_guides",
         "MT_CreateGuide_RTC": "create_guide",
         "MT_GenerateHair_RTC": "generate_curves",

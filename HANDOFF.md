@@ -1,6 +1,6 @@
 # HANDOFF - MT_HairTools
 
-Cập nhật: 2026-12-19 (khuya, lần 4 card)
+Cập nhật: 2026-12-20 (lần 8: Import, Export vào Mask Tools)
 
 ## Mục tiêu
 
@@ -23,6 +23,7 @@ Nâng cấp phần Guide và Generate của MT_HairTools (Maya 2023, hair card).
 4c. Guide Mode: từng tạm bỏ (2026-12-19) để thử Bind; **người dùng yêu cầu bật lại (2026-12-19 khuya), đã bật**: `guide_display.GUIDE_MODE_ENABLED = True`, nút "Guide Mode: ON/OFF" ở mục Edit Curves (bật xanh lam `color01(72, 132, 200)`, tắt xám 93), chuột phải: Clear Guides (có hỏi lại, `confirm_clear_guides`). Thử Maya có giao diện: toggle đổi chữ và màu đúng. Chưa commit.
 4d. Snap To Guides (người dùng yêu cầu và chốt 2026-12-19): chọn 1 curve mẫu rồi chọn các Guide, mỗi Guide nhận một bản sao (kèm card), độ dài kéo bằng Guide, gốc trùng gốc Guide, bản sao bám luôn Guide đó. Trước khi viết đã tìm trên GitHub, web theo lời người dùng. **Đã viết, thử bằng mayapy với card GS thật và Maya có giao diện, chờ người dùng thử. Chưa commit.**
 4e. Card nhiều lớp theo cụm (người dùng chốt 2026-12-19, bỏ hướng mở rộng Snap). **Đã viết (2026-12-19). Người dùng thử lần 1 với mẫu `extractedGeoMesh_*` (mảnh extract từ card có sẵn, nằm nghiêng, cong): card bung lộn xộn. Lần 2 người dùng lưu `SceneTest/Test.ma` (scene của người dùng, không commit): mẫu thật ra là plane thẳng phẳng, nguyên nhân chính là thông số Card Shape đã lưu (widthRoot 0, widthMid 0, roll -180, lift -1, width 6.4) cộng Layer Gap 1.28. Đã sửa: card theo mẫu giữ bề ngang thật của mẫu, nút Reset Card Shape, card áp da suốt chiều dài, mẫu tự duỗi. Đã chụp viewport trên scene đó: thẻ thành dải bám Curve, xếp lớp gọn. Lần 3 (người dùng gửi ảnh mẫu 2026-12-19): các thẻ song song, gốc thẻ trên lùi một chút so với thẻ Dày, cách nhau khe nhỏ vừa đủ không đâm nhau; đã sửa (mỗi thẻ một tầng, độ cách tự tính, plugin 1.2), thử mayapy không còn cặp thẻ nào cắt nhau. Chờ người dùng thử. Chưa commit.** Chi tiết ở mục "Card nhiều lớp" trong Quyết định đã chốt.
+4f. Sắp lại cửa sổ (người dùng yêu cầu 2026-12-19 khuya): Edit Curves lên mục 2 ngay dưới Proxy Mesh, 2 nút Snap chuyển từ mục 1 vào Edit Curves; bỏ nút Duplicate; Grab có phím tắt mặc định Alt + 5 (RTC `MT_GrabGuide_RTC` trong bộ cài, như Alt + 3, Alt + 4 của Snap); mọi mục thu gọn sẵn trừ mục 1; Card Layers: lớp không có mẫu dùng được thì không có thẻ, không bao giờ dựng plane thay. **Đã viết, thử mayapy (Card) và mở cửa sổ trên Maya có giao diện, chờ người dùng thử. Đã commit, push (kèm thanh cuộn dọc, Export Mask, menu Mask Tools 2026-12-20).**
 
 ## Quyết định đã chốt
 
@@ -37,11 +38,13 @@ Nâng cấp phần Guide và Generate của MT_HairTools (Maya 2023, hair card).
 
 ### Bố cục cửa sổ (`SourceCode/UI/MT_HairTools.py`, file CRLF)
 
-- Thứ tự mục: 1 Proxy Mesh, 2 Flip Curves, 3 Guides & Generation, 4 Edit Curves, 5 Groom Modifiers, 6 Display.
+- Thứ tự mục (2026-12-19 khuya): 1 Proxy Mesh (chỉ Set, Clear), 2 Edit Curves, 3 Flip Curves, 4 Guides & Generation, 5 Groom Modifiers, 6 Card Layers, 7 Display. Mở cửa sổ chỉ mục 1 mở, các mục khác thu gọn.
+- Thanh cuộn dọc (người dùng yêu cầu 2026-12-20): mọi mục nằm trong `scrollLayout` `mt_hair_tools_scroll`. `fit_window` đo bằng Qt (điểm ảnh Qt, Maya máy này phóng to 125% nên kích thước `cmds` khác điểm ảnh Qt): chiều cao tối thiểu = chiều cao nội dung lúc mới mở (mục 1 và tiêu đề mọi mục), kéo nhỏ không co dưới mức đó; mở, thu gọn mục (`expandCommand`, `collapseCommand`) thì cửa sổ tự nới ngang cho vừa dòng chữ dài, không cắt nút. Không lấy được Qt thì bỏ qua (còn thanh cuộn ngang). Thử Maya có giao diện: kéo cao 150 vẫn giữ 459, mở hết các mục cuộn được, không nút nào bị cắt.
 - Mục 5 (sau khi bỏ Random Flip UV): Wave & Curl, Clump, Distribute / Relax Curves, Random Transform, Align To Guides (Deform to Guide Shape, Preserve Hair Length, Blend Falloff, Min Lift Angle).
 - Mục 5 đầu tiên là khối Wave & Curl: Wave Amp, Wave Count, Curl Radius, Curl Turns, Random %, Root Fade % (`mt_style_*`, `STYLE_CONTROLS`), ô tick "Giữ độ dài sợi khi có sóng, xoắn"; tiếp theo khối Clump: Clump %, Clump Count (`intSliderGrp` `mt_style_clump_count`, 1..10, gõ tới 50); hướng dẫn nằm trong tooltip. Mọi ô số bắt đầu từ 0 (Wave Count, Curl Turns tối thiểu 0). Chọn Curve Generate thì các ô đọc thông số của Curve chọn đầu tiên (`refresh_style_controls`, scriptJob SelectionChanged, Undo, Redo).
-- Mục 3: nút "Create Guide" rộng hết hàng (chuột phải: "Set Selected Curves as Guides"); Paint Mask, Import Image, Mask Tools; Curve Count (`genCount` 200), Length Random (`genLengthRandom` 10); GENERATE CURVES (chuột phải: Rebind) và APPLY (chuột phải: Discard Preview). **Không có ô Curve CVs**: Generate dùng chung `guideCVs`.
-- Mục 4 Edit Curves (người dùng yêu cầu: Grab, CVs dùng cho mọi curve nên tách riêng): ô "CVs" (`mt_guide_cvs`, khoá `guideCVs`); hàng 3 nút rộng 109 "Grab", "Duplicate", "Guide Mode: ON/OFF" (`mt_guide_mode_btn`, chuột phải: Clear Guides); Grab Radius, Select Radius, ô tick "Giữ độ dài" và "Không đâm vào Proxy". **Chỉ có một nút Guide Mode** (người dùng yêu cầu bỏ nút ở mục 3). Đổi Guide Mode thì slider CVs đọc lại.
+- Mục 4 (Guides & Generation, số mục cũ là 3): hàng 2 nút Paint Mask, Mask Tools (bỏ nút Import Image, người dùng yêu cầu 2026-12-20). Menu Mask Tools (chuột trái lẫn phải): Import Mask, Export Mask, ---, Fill trắng, Fill đen, Invert, Smooth, ---, Delete Mask. Export Mask: `hair_generate.export_mask_image` dùng Attribute Maps > Export của Paint Attributes Tool (`artAttrCtx -exportfilesave`, kiểu `TIFF`/`JPEG`/`IFF` viết hoa; `PNG` báo lỗi ở Maya 2023 nên đuôi .png hoặc lạ đổi thành .tif), hỏi cỡ 1024/2048/4096, tạm bật tool rồi trả tool và vùng chọn cũ; nhập lại bằng Import Image sai lệch 0.004. Paint Mask không tự mở Tool Settings nữa (người dùng tự mở).
+- Mục 3 cũ: nút "Create Guide" rộng hết hàng (chuột phải: "Set Selected Curves as Guides"); Paint Mask, Import Image, Mask Tools; Curve Count (`genCount` 200), Length Random (`genLengthRandom` 10); GENERATE CURVES (chuột phải: Rebind) và APPLY (chuột phải: Discard Preview). **Không có ô Curve CVs**: Generate dùng chung `guideCVs`.
+- Mục 2 Edit Curves: hàng 2 nút "Snap Cur2Prx", "Snap cv[0]2Prx" (rộng `btn_W`); ô "CVs" (`mt_guide_cvs`, khoá `guideCVs`); hàng 2 nút "Grab", "Guide Mode: ON/OFF" (`mt_guide_mode_btn`, chuột phải: Clear Guides); Grab Radius, Select Radius, ô tick "Giữ độ dài" và "Không đâm vào Proxy"; dòng phím tắt Alt + 3, 4, 5 ở cuối mục. **Không còn nút Duplicate** (người dùng bỏ 2026-12-19, code `curve_duplicate.py` và `logic.duplicate_curves` còn). **Chỉ có một nút Guide Mode**. Đổi Guide Mode thì slider CVs đọc lại.
 - Mục 6 Display ở cuối, thu gọn sẵn (người dùng yêu cầu: thiết lập hiển thị chỉ chỉnh một lần, không xen giữa nút thao tác; sau này thêm thiết lập hiển thị khác vào đây). Nhóm "Guide" (Guide Color đỏ, Guide Width 3, chấm CV, CV Dot Size 10, CV Color 1.0 0.45 0.0, Selected CV 0.0 1.0 0.2) và nhóm "Curve thường" (`curveStyle` 1, `curveColor` 0.25 0.6 1.0, `curveWidth` 1, `curveShowDots` 1, `curveDotSize` 8, `curveDotColor` 1.0 0.85 0.1, `curveDotSelColor` 0.0 1.0 0.2). Tắt ô tick thì làm mờ ô liên quan.
 - **Không có dòng ghi chú dưới hàng nút**: hướng dẫn nằm trong tooltip và bảng Tool Settings. `show_ui` đưa chiều rộng về `winWidth` (380) mỗi lần mở.
 
@@ -73,7 +76,7 @@ Nâng cấp phần Guide và Generate của MT_HairTools (Maya 2023, hair card).
 - Curve Generate: ghi `curveSamples[i] = CVs - 2` trên node (`_rebuild_follow`, mỗi node một lần), Curve vẫn bám Guide. Tweak nội suy theo vị trí dọc curve (`_resample_tweaks`), về số CV cũ thì trả đúng tweak cũ. Phải `getAttr spans` ép shape tính lại trước khi ghi tweak; xoá tweak thừa bằng `removeMultiInstance`. Mảng `controlPoints` có thể còn phần tử "ma" ở chỉ số vượt số CV (đọc ra giá trị CV cuối): `_read_tweaks(shape, count)` bỏ qua.
 - Curve có history khác, curve khép kín, node của plugin cũ chưa có `curveSamples`: bỏ qua, `cmds.warning`.
 
-### Duplicate (`SourceCode/Logic/curve_duplicate.py`)
+### Duplicate (`SourceCode/Logic/curve_duplicate.py`, nút đã bỏ khỏi cửa sổ 2026-12-19)
 
 - Ctrl+D của Maya: Guide giữ thẻ nhưng mất `lineWidth` (đã sửa: `guide_display._lock_new_curves` gọi `_restyle_guide_shapes`); Curve Generate thành curve tĩnh, mất bám Guide.
 - Nút Duplicate (`duplicate_curves`): curve đang chọn, 1 bước undo `MT_DuplicateCurves`, bản sao nằm đúng chỗ, cùng group, được chọn. Guide: `duplicate` + `mark_as_guide`. Curve Generate: `_add_follow_entries` nối thêm mục vào node (rootPoints, rootNormals, lengthScales, bindGuides/bindWeights theo bindCount, curveSamples), nối `outCurves[mới]` vào shape bản sao, rồi `_copy_tweaks` (shape duplicate không history nên controlPoints đang là toạ độ CV, phải ghi lại thành tweak của bản gốc). Curve thường khác: duplicate thường.
@@ -191,7 +194,9 @@ Người dùng chốt: 4 lớp Dày, Vừa, Thưa, Mỏng; mỗi Curve là tâm 
 - Icon `icons/MT_CreateGuide.png`, `icons/MT_GrabGuide.png` (vẽ bằng `Tools/MakeIcons/make_guide_icons.py`).
 - `guide_tool_settings.py` ghi đè `defaultToolValues`: ctx của tool thì dựng bảng riêng, có Reset Tool. Đồng bộ ô hai nơi bằng `guide_display.SETTING_CONTROLS` + `sync_controls`.
 
-## File đã sửa hoặc thêm, chưa commit (sau `dd33256`)
+## Đã commit `dd08681` trên `dev_guide`, merge fast-forward vào `main`, push cả hai nhánh (2026-12-19). Mọi chỗ ghi "Chưa commit" ở trên đều đã nằm trong commit này.
+
+### File trong commit `dd08681` (sau `dd33256`)
 
 - Thêm: `SourceCode/Plugins/MT_HairCard.py` (1.2), `SourceCode/Logic/hair_card.py`, `SourceCode/UI/hair_card_ui.py` (mục 6. Card Layers); `SourceCode/Plugins/MT_GuideBind.py`, `SourceCode/Logic/guide_bind.py` (Bind, Snap To Guides, chưa có nút).
 - Sửa: `SourceCode/UI/hair_card_ui.py`, `SourceCode/Logic/guide_bind.py`, `SourceCode/Plugins/MT_GuideBind.py` (Snap To Guides); `SourceCode/UI/MT_HairTools.py` (mục 6. Card Layers, Display thành 7, nút Guide Mode tạm thành Clear Guides, tooltip Grab, CVs, Duplicate); `SourceCode/Logic/curve_duplicate.py` (Duplicate nhân cả card); `SourceCode/Logic/guide_display.py` (`GUIDE_MODE_ENABLED`, `guide_mode_enabled`, `locking_curves`, mở tool gọi `_apply_edit_mode`); `SourceCode/Logic/guide_tool.py` (`_target_transform`, `_any_curve_transform`); `SourceCode/Logic/guide_grab.py` (lọc đối tượng, thông báo khi tạm bỏ Guide Mode); `SourceCode/Logic/hair_tools_logic.py` (`guide_mode_enabled`); `HANDOFF.md`.
@@ -261,12 +266,11 @@ Người dùng chốt: 4 lớp Dày, Vừa, Thưa, Mỏng; mỗi Curve là tâm 
 - Bind To Guides: chưa thử với card GS thật (máy chỉ có bản .pyc của GS, đã thử bằng card giả lập). Tool khác liệt kê shape mà không lọc intermediate có thể vấp shape `...Orig` do deformer tạo. Lệnh Delete History trên curve sẽ xoá deformer (curve giữ dáng hiện tại). Guide không mang thông tin xoắn nên Guide xoay quanh chính nó thì curve không xoay theo. Thêm Guide mới thì phải bấm Bind lại. Nút Duplicate của tool trên curve đã gắn chưa được xử lý riêng.
 - Tạm bỏ Guide Mode: Generate không chọn sẵn Curve mới (như khi Guide Mode bật); Grab không chọn gì chỉ uốn Guide, muốn uốn curve thì chọn curve trước; ô CVs bỏ qua curve đã Bind (có history deformer).
 - Card nhiều lớp: mesh card so với lần tính lại sau `dgdirty` lệch khoảng 1e-5 (pháp tuyến Proxy từ `MMeshIntersector`), mắt thường không thấy. Seed theo toạ độ gốc lúc tạo: Curve vẽ tay dời gốc rồi bấm đổi thiết lập lớp vẫn giữ seed cũ (lưu trên mesh). Plugin 1.0 còn trong scene thì Create Layered Cards báo phải mở scene mới. Lift, hướng mặt card một thẻ đã đổi ở 1.1 (xem mục Card nhiều lớp).
-- Card: Ctrl+D của Maya (không qua tool) chỉ nhân Curve, không nhân card; xoá riêng Curve thì node và mesh card còn (Clean Orphan Cards); Wave & Curl chỉ đổi Curve khi cả Amp và Count (Radius và Turns) khác 0, người dùng từng tưởng card chặn Wave & Curl; máy chưa nạp `MT_HairCard` mà mở scene có card thì node unknown (mở tab Cards rồi mở lại scene). Mesh mẫu bị xoá thì card về plane.
+- Card: Ctrl+D của Maya (không qua tool) chỉ nhân Curve, không nhân card; xoá riêng Curve thì node và mesh card còn (Clean Orphan Cards); Wave & Curl chỉ đổi Curve khi cả Amp và Count (Radius và Turns) khác 0, người dùng từng tưởng card chặn Wave & Curl; máy chưa nạp `MT_HairCard` mà mở scene có card thì node unknown (mở tab Cards rồi mở lại scene). Card Layers: lớp đã bỏ mẫu (nút x) thì thẻ cũ giữ mẫu đang dùng; mẫu bị xoá khỏi scene thì thẻ tạm về plane cho tới lần Set mẫu kế tiếp (lúc đó thẻ không còn mẫu bị xoá, `_drop_empty_cards`). Phím Alt + 5 chỉ có sau khi kéo lại file cài.
 - Scene lưu bằng plugin 1.3 có `curveStyles` (7 phần tử mỗi Curve) mở bằng 1.4 sẽ đọc lệch thông số riêng (chỉ có ở scene thử của Claude, người dùng chưa dùng 1.3). Curve làm tâm lọn thì không đổi khi bật Clump (đúng thiết kế). Lọn chia theo khoảng cách gốc, chưa có thanh seed để đổi cách chia.
 - `cmds.ls('*.isHairFlowGuide')` chỉ tìm ở namespace gốc.
 - Undo Rebind trả đúng dáng nhưng `inGuides` có thể còn phần tử rỗng ở chỉ số cuối (vô hại).
 - Kéo ô CVs trên rất nhiều Curve Generate hơi chậm (2000 Curve khoảng 0.4 giây mỗi bước).
-- Cửa sổ không có scrollLayout: mở hết các mục thì mục Display có thể bị khuất.
 - Máy chưa từng nạp `MT_HairFollow` mà mở scene có Curve Generate thì node thành unknown, Curve rỗng cho tới khi mở tool rồi mở lại scene. Scene đang mở có node của bản 1.0 thì ô CVs và Duplicate trên Curve Generate bị bỏ qua cho tới khi mở scene mới.
 - Bỏ tick "Áp màu..." trả cả curve người dùng tự đặt màu về mặc định; bật thì áp cả curve không phải tóc.
 - Undo/redo nhiều lần rebuild liên tiếp chỉ nhớ hilite của lần gần nhất. Chấm là locator: tắt Show > Locators hoặc Isolate Select thì không hiện.
@@ -274,16 +278,18 @@ Người dùng chốt: 4 lớp Dày, Vừa, Thưa, Mỏng; mỗi Curve là tâm 
 
 ## Bước tiếp theo
 
+0a. **Người dùng thử bố cục mới** (4f): kéo lại `install_MT_HairTools.py` vào viewport để có phím Alt + 5 (tool đã nằm đúng chỗ nên bộ cài không chép lại), mở lại cửa sổ.
 0. **Người dùng thử mục "6. Card Layers" bằng chuột thật** (khởi động lại Maya để nạp plugin 1.2): Set mẫu từng lớp, chọn Curve Generate, bấm CREATE LAYERED CARDS, kéo Guide. Cụm tạo từ lần trước vẫn giữ thông số cũ (roll, width x...): xoá rồi tạo lại. Hỏi: khe giữa các thẻ đã vừa chưa; 2 thẻ Thưa trùng dáng khi lớp Thưa chỉ có 1 mẫu có ổn không.
 0b. Snap To Guides, Bind To Guides, Create Cards một thẻ, Card Shape đã bỏ khỏi giao diện (lần 4), code còn: hỏi người dùng có cần lại phần nào. Hỏi có bỏ màu cả Set Proxy Mesh và các nút Flip không.
 2. Còn chờ người dùng trả lời: có tự đặt Wave Count = 3, Curl Turns = 4 khi kéo Amp, Radius lúc Count đang 0 không; đề xuất cho Wave & Curl, Clump tác động lên curve GS đã gắn.
 3. Người dùng vẫn cần thử bằng chuột thật (khởi động lại Maya để nạp `MT_HairFollow` 1.4): Clump, Wave & Curl theo vùng chọn, Align To Guides, Duplicate, ô CVs, Rebind, mục Display; sửa theo phản hồi.
-5. Hỏi merge `dev_guide` vào `main` khi người dùng muốn (commit không thêm dòng Co-Authored-By).
+5. Commit sau: không thêm dòng Co-Authored-By; không commit `SceneTest/`, `backup_before_restart_*/`.
 
 ## Git
 
 - `main`: `43ca675` (launcher + bộ cài), đã push.
 - `dev_guide` (nối `origin/dev_guide`): `ace1626` Create Guide; `59e8d34` hiển thị Guide, Guide Mode, rebuild, Grab; `eb7935e` Generate theo Mask, Apply, khoá curve thường. Đã push. Phiên 2026-12-18/19 (Generate bám Guide, Rebind, Duplicate, ô CVs, Display, Wave & Curl, Clump, Align To Guides) đã commit `dd33256` và push lên `dev_guide` ngày 2026-12-19.
+- 2026-12-20: commit sắp lại cửa sổ, Alt + 5 cho Grab, Card Layers không dựng plane, thanh cuộn dọc, Export Mask, Import/Export vào Mask Tools; đã push `dev_guide`.
 - `backup_before_restart_20261217_220151/` và `SceneTest/` là untracked, không commit.
 
 ## Quy ước cần nhớ

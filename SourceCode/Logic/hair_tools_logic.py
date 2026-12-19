@@ -619,7 +619,7 @@ def paint_density_mask():
     if not shape: return
     hair_generate.paint_mask(shape)
     om2.MGlobal.displayInfo(u"Tô Density Mask: Value 1 (trắng) sinh nhiều Curve, 0 (đen) không sinh. "
-                            u"Đổi Value, Radius, Flood trong bảng Tool Settings.")
+                            u"Cần đổi Value, Radius, Flood thì mở Tool Settings (nhấp đúp icon tool trên Toolbox).")
 
 def _refresh_mask_display():
     """Đang mở Paint Attributes Tool thì vẽ lại màu Mask sau khi sửa bằng nút."""
@@ -675,6 +675,29 @@ def import_density_mask(path=None):
     _refresh_mask_display()
     om2.MGlobal.displayInfo(u"Đã nhập ảnh vào Density Mask ({} đỉnh). Có thể bấm Paint Mask để tô thêm.".format(count))
 
+def export_density_mask(path=None, size=None):
+    """Xuất Density Mask ra ảnh greyscale theo UV của Proxy (nhập lại được bằng Mask Tools > Import Mask)."""
+    shape = _mask_proxy()
+    if not shape: return
+    if not hair_generate.has_mask(shape):
+        return cmds.warning(u"Proxy chưa có Density Mask để xuất. Bấm Paint Mask hoặc Mask Tools > Import Mask trước.")
+    if not path:
+        files = cmds.fileDialog2(fileMode=0, caption="Export Density Mask (greyscale)",
+                                 fileFilter="TIFF (*.tif);;JPEG (*.jpg);;Maya IFF (*.iff)")
+        if not files: return
+        path = files[0]
+    if size is None:
+        answer = cmds.confirmDialog(title="Export Mask", message=u"Kích thước ảnh (số điểm ảnh mỗi cạnh):",
+                                    button=["1024", "2048", "4096", "Huỷ"], defaultButton="2048",
+                                    cancelButton="Huỷ", dismissString="Huỷ")
+        if answer not in ("1024", "2048", "4096"): return
+        size = int(answer)
+    try:
+        path = hair_generate.export_mask_image(shape, path, size)
+    except RuntimeError as e:
+        return cmds.warning(u"{}".format(e))
+    om2.MGlobal.displayInfo(u"Đã xuất Density Mask ra ảnh {0}x{0}: {1}".format(size, path))
+
 def generate_curves(count=None, cvs=None, length_random=None):
     """Sinh Curve theo Density Mask và Guide. Bỏ trống tham số thì dùng thiết lập đã lưu."""
     shape = get_proxy_mesh()
@@ -703,7 +726,7 @@ def _warn_mask_missing():
     message = (u"Chưa có Density Mask trên Proxy.\n\n"
                u"Mỗi lần Apply xong, Mask được xoá để bắt đầu một lần Generate mới\n"
                u"(tránh Generate lại sinh thêm Curve thừa chồng lên Curve đã Apply).\n\n"
-               u"Hãy tô Mask (Paint Mask hoặc Import Image) vùng cần sinh Curve trước khi Generate.")
+               u"Hãy tô Mask (Paint Mask hoặc Mask Tools > Import Mask) vùng cần sinh Curve trước khi Generate.")
     cmds.warning(u"Chưa có Density Mask: hãy tô Mask trước khi Generate.")
     if cmds.about(batch=True):
         return

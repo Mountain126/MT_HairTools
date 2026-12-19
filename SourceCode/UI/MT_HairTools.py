@@ -48,13 +48,16 @@ def create_guide(*args, **kwargs):
     update_guide_mode_button()
     return result
 
+def duplicate_curves(*args):
+    return logic.duplicate_curves()
+
 def grab_guide(*args, **kwargs):
     result = logic.grab_guide()
     update_guide_mode_button()
     return result
 
 def update_guide_mode_button():
-    """Nút chế độ Guide: hiện trạng thái bật/tắt bằng chữ và màu."""
+    """Nút chế độ Guide (mục Edit Curves): hiện trạng thái bật/tắt bằng chữ và màu."""
     if not cmds.button('mt_guide_mode_btn', exists=True):
         return
     if logic.guide_edit_mode():
@@ -65,20 +68,75 @@ def update_guide_mode_button():
 def toggle_guide_mode(*args):
     logic.set_guide_edit_mode(not logic.guide_edit_mode())
     update_guide_mode_button()
+    refresh_guide_cvs_slider()
 
 def refresh_guide_cvs_slider(*args):
-    """Đưa slider Guide CVs về số CV của Guide đang chọn."""
+    """Đưa slider CVs về số CV của curve đang chọn (Guide hoặc Curve thường theo Guide Mode)."""
     if not cmds.intSliderGrp('mt_guide_cvs', exists=True):
         return
     try:
-        count = logic.selected_guide_cv_count()
+        count = logic.selected_curve_cv_count()
     except Exception:
         return
     if count:
         cmds.intSliderGrp('mt_guide_cvs', edit=True, value=count)
     elif not logic.is_rebuilding_guides():
-        # Không chọn Guide: slider hiện số CV của Guide sẽ cắm mới
+        # Không chọn curve: slider hiện số CV của Guide cắm mới và Curve Generate
         cmds.intSliderGrp('mt_guide_cvs', edit=True, value=logic.get_guide_display_setting('guideCVs'))
+
+# Ô sóng, xoắn, clump của Curve Generate: (khoá thiết lập, tên ô, kiểu ô)
+STYLE_CONTROLS = (('styleWaveAmp', 'mt_style_wave_amp', 'float'),
+                  ('styleWaveCount', 'mt_style_wave_count', 'float'),
+                  ('styleCurlRadius', 'mt_style_curl_radius', 'float'),
+                  ('styleCurlTurns', 'mt_style_curl_turns', 'float'),
+                  ('styleRandom', 'mt_style_random', 'float'),
+                  ('styleRootFade', 'mt_style_root_fade', 'float'),
+                  ('styleKeepLength', 'mt_style_keep_length', 'check'),
+                  ('styleClump', 'mt_style_clump', 'float'),
+                  ('styleClumpCount', 'mt_style_clump_count', 'int'))
+
+def refresh_style_controls(*args):
+    """Ô sóng, xoắn, clump hiện thông số của Curve Generate chọn đầu tiên (chọn group thì
+    thông số chung của group), không chọn thì thông số chung của lần Generate mới nhất."""
+    if not cmds.floatSliderGrp('mt_style_wave_amp', exists=True):
+        return
+    try:
+        values = logic.curve_style_values()
+    except Exception:
+        return
+    for key, name, kind in STYLE_CONTROLS:
+        if key not in values:
+            continue
+        if not cmds.control(name, exists=True):
+            continue
+        if kind == 'check':
+            cmds.checkBox(name, edit=True, value=bool(values[key]))
+        elif kind == 'int':
+            cmds.intSliderGrp(name, edit=True, value=int(round(values[key])))
+        else:
+            cmds.floatSliderGrp(name, edit=True, value=values[key])
+
+def style_default(key):
+    """Giá trị ban đầu của ô sóng, xoắn, clump (mặc định 0: Curve thẳng)."""
+    return logic.hair_generate.style_settings()[key]
+
+def style_slider(name, key, label, min_value, max_value, field_max, precision, annotation):
+    """Một ô sóng, xoắn, clump: kéo thì Curve đổi dáng ngay, thả ra thì tăng số CV nếu cần."""
+    return cmds.floatSliderGrp(name, label=label, field=True, minValue=min_value, maxValue=max_value,
+                               fieldMinValue=0.0, fieldMaxValue=field_max, precision=precision,
+                               value=style_default(key), columnWidth3=(85, 45, 150),
+                               annotation=annotation,
+                               dragCommand=lambda v: logic.curve_style_drag(key, v),
+                               changeCommand=lambda v: logic.curve_style_change(key, v))
+
+def style_int_slider(name, key, label, min_value, max_value, field_max, annotation):
+    """Ô số nguyên (số lọn clump), cách dùng như style_slider."""
+    return cmds.intSliderGrp(name, label=label, field=True, minValue=min_value, maxValue=max_value,
+                             fieldMinValue=min_value, fieldMaxValue=field_max,
+                             value=int(style_default(key)), columnWidth3=(85, 45, 150),
+                             annotation=annotation,
+                             dragCommand=lambda v: logic.curve_style_drag(key, v),
+                             changeCommand=lambda v: logic.curve_style_change(key, v))
 
 def update_guide_dot_controls():
     """Tắt hiển thị chấm thì làm mờ ô cỡ chấm và 2 ô màu chấm."""
@@ -104,6 +162,35 @@ def apply_guide_dot_sel_color(*args):
 def apply_guide_color(*args):
     logic.change_guide_color(cmds.colorSliderGrp('mt_guide_color', query=True, rgb=True))
 
+def update_curve_display_controls():
+    """Tắt áp màu Curve thì làm mờ ô màu, độ dày; tắt chấm thì làm mờ 3 ô chấm."""
+    if not cmds.checkBox('mt_curve_style', exists=True):
+        return
+    style = cmds.checkBox('mt_curve_style', query=True, value=True)
+    dots = cmds.checkBox('mt_curve_show_dots', query=True, value=True)
+    for kind, name, on in (('colorSliderGrp', 'mt_curve_color', style),
+                           ('floatSliderGrp', 'mt_curve_width', style),
+                           ('floatSliderGrp', 'mt_curve_dot', dots),
+                           ('colorSliderGrp', 'mt_curve_dot_color', dots),
+                           ('colorSliderGrp', 'mt_curve_dot_sel_color', dots)):
+        command = getattr(cmds, kind)
+        if command(name, exists=True):
+            command(name, edit=True, enable=on)
+
+def toggle_curve_style(state, *args):
+    logic.set_curve_style(state)
+    update_curve_display_controls()
+
+def toggle_curve_dots(state, *args):
+    logic.set_curve_show_dots(state)
+    update_curve_display_controls()
+
+def apply_curve_color(*args):
+    logic.change_curve_color(cmds.colorSliderGrp('mt_curve_color', query=True, rgb=True))
+
+def apply_curve_dot_color(key, control):
+    logic.change_curve_dot_setting(key, cmds.colorSliderGrp(control, query=True, rgb=True))
+
 def clear_guides(*args, **kwargs):
     return logic.clear_guides(*args, **kwargs)
 
@@ -113,13 +200,9 @@ def distribute_curves(*args, **kwargs):
 def randomize_curves(*args, **kwargs):
     return logic.randomize_curves(*args, **kwargs)
 
-def random_flip_uv(*args, **kwargs):
-    return logic.random_flip_uv(*args, **kwargs)
-
 def generate_curves(*args, **kwargs):
     """Đọc các ô thiết lập (nếu cửa sổ đang mở), lưu lại rồi sinh Curve."""
     controls = (('genCount', cmds.intSliderGrp, 'mt_gen_count'),
-                ('genCVs', cmds.intSliderGrp, 'mt_gen_cvs'),
                 ('genLengthRandom', cmds.floatSliderGrp, 'mt_gen_length_random'))
     for key, command, name in controls:
         if command(name, exists=True):
@@ -131,6 +214,9 @@ def apply_generated_curves(*args):
 
 def discard_generated_curves(*args):
     return logic.discard_generated_curves()
+
+def rebind_generated_curves(*args):
+    return logic.rebind_generated_curves()
 
 def paint_density_mask(*args):
     return logic.paint_density_mask()
@@ -290,27 +376,86 @@ def show_ui():
     
     cmds.text(label="Sau khi Set Proxy, bấm Create Guide rồi click lên Proxy để cắm Guide", align="left", font="boldLabelFont")
 
-    cmds.intSliderGrp('mt_guide_cvs', label='Guide CVs      ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=logic.get_guide_display_setting('guideCVs'), step=1, columnWidth3=(85, 45, 150),
-                      annotation="Không chọn Guide: số CV của Guide sẽ cắm mới\nĐang chọn Guide: kéo để rebuild Guide ngay",
-                      dragCommand=lambda v: logic.rebuild_guides_drag(v),
-                      changeCommand=lambda v: logic.rebuild_guides_change(v))
-    
-    cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
-    create_guide_btn = cmds.button(label="Create Guide", h=btn_H, bgc=color01(238, 137, 38), annotation="Bấm rồi click lên bề mặt Proxy để cắm Guide\nKéo chuột để dời Guide, Ctrl+Click để xoá\nChuột phải: biến Curve đang chọn thành Guide (tắt Guide Mode để chọn được Curve thường)", command=lambda _: create_guide())
+    create_guide_btn = cmds.button(label="Create Guide", h=btn_H, bgc=color01(238, 137, 38), annotation="Bấm rồi click lên bề mặt Proxy để cắm Guide\nKéo chuột để dời Guide, Ctrl+Click để xoá\nChuột phải: biến Curve đang chọn thành Guide (tắt Guide Mode ở mục Edit Curves để chọn được Curve thường)", command=lambda _: create_guide())
     cmds.popupMenu(button=3, parent=create_guide_btn)
     cmds.menuItem(label="Set Selected Curves as Guides", command=lambda _: set_guides())
     cmds.setParent('..', menu=True)
-    cmds.button(label="Grab Guide", h=btn_H, bgc=color01(57, 146, 255),
-                annotation="Uốn dáng Guide bằng brush (giống Grab của Sculpt)\nKéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc Guide giữ nguyên trên Proxy\nShift + kéo chuột trái: relax CV (dàn CV cách đều, giữ dáng Guide)\nĐang chọn Guide thì chỉ tác động các Guide đó\nCtrl + kéo: bỏ chọn Guide quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời Guide trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
+
+    cmds.separator(h=2, style='in')
+    cmds.text(label="Tô Density Mask lên Proxy: trắng sinh nhiều, đen không sinh\nCurve sinh ra lấy dáng và độ dài theo các Guide gần nhất", align="left", font="boldLabelFont")
+
+    cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
+    cmds.button(label="Paint Mask", h=btn_H, bgc=color01(238, 137, 38),
+                annotation="Chọn Proxy và mở Paint Attributes Tool để tô Density Mask\nValue 1 (trắng): sinh nhiều Curve - Value 0 (đen): không sinh - giá trị giữa: sinh thưa\nĐổi Value, Radius, Opacity, Flood trong bảng Tool Settings - giữ B + kéo chuột để đổi cỡ bút\nChuột phải: Fill, Invert, Smooth, Delete Mask",
+                command=paint_density_mask)
+    build_mask_menu(cmds.button(label="Import Image", h=btn_H,
+                                annotation="Nhập ảnh greyscale vào Density Mask theo UV của Proxy\n(trắng sinh nhiều, đen không sinh), rồi có thể Paint Mask để tô thêm\nChuột phải: Fill, Invert, Smooth, Delete Mask",
+                                command=import_density_mask), 3)
+    mask_btn = cmds.button(label="Mask Tools", h=btn_H,
+                           annotation="Bấm để mở menu: Fill trắng, Fill đen, Invert, Smooth, Delete Mask")
+    build_mask_menu(mask_btn, 1)
+    build_mask_menu(mask_btn, 3)
+    cmds.setParent('..')
+
+    cmds.intSliderGrp('mt_gen_count', label='Curve Count    ', field=True, minValue=10, maxValue=2000, fieldMinValue=1, fieldMaxValue=100000, value=logic.get_guide_display_setting('genCount'), step=1, columnWidth3=(85, 45, 150),
+                      annotation="Tổng số Curve sinh ra mỗi lần bấm\nMask chỉ quy định chỗ dày chỗ thưa, không đổi tổng số",
+                      changeCommand=lambda v: logic.set_generate_setting('genCount', v))
+    cmds.floatSliderGrp('mt_gen_length_random', label='Length Random', field=True, minValue=0.0, maxValue=50.0, fieldMinValue=0.0, fieldMaxValue=90.0, precision=0, value=logic.get_guide_display_setting('genLengthRandom'), columnWidth3=(85, 45, 150),
+                        annotation="Độ dài Curve thay đổi ngẫu nhiên +- bao nhiêu phần trăm so với độ dài nội suy từ Guide",
+                        changeCommand=lambda v: logic.set_generate_setting('genLengthRandom', v))
+
+    # GENERATE (xem thử, bấm lại thì thay) và APPLY (giữ hẳn, xoá Mask) chia 60/40 bề rộng
+    generate_row = cmds.formLayout(height=32)
+    btn_generate = cmds.button(label="GENERATE CURVES", h=32, bgc=color01(57, 146, 255),
+                               annotation="Sinh Curve xem thử trên Proxy theo Density Mask, dáng và độ dài nội suy từ các Guide gần nhất\nGốc Curve rải đều, chỗ Mask trắng dày, chỗ xám thưa, chỗ đen không có\nBấm lại (sau khi tô Mask hay đổi thông số) thì Curve xem thử cũ được thay, không sinh chồng\nChỉnh Guide thì Curve đổi theo ngay, không cần Generate lại\nĐang chọn Face trên Proxy thì chỉ sinh trên các Face đó\nSố CV mỗi Curve theo ô CVs ở mục Edit Curves\nLượn sóng, xoắn lò xo theo các ô Wave & Curl ở mục Groom Modifiers\nBấm Esc để dừng giữa chừng\nChuột phải: Rebind, gắn Curve đã sinh với các Guide hiện có (sau khi thêm, dời gốc hoặc xoá Guide)",
+                               command=generate_curves)
+    cmds.popupMenu(button=3, parent=btn_generate)
+    cmds.menuItem(label="Rebind Curves to Guides (gắn lại với Guide hiện có)",
+                  annotation="Guide thêm sau khi Generate chưa ảnh hưởng tới Curve: bấm để gắn lại\nĐang chọn Curve Generate thì chỉ gắn lại các Curve đó, không chọn thì mọi Curve Generate\nCurve ở xa Guide mới giữ nguyên dáng, phần chỉnh tay được giữ",
+                  command=rebind_generated_curves)
+    cmds.setParent('..', menu=True)
+    btn_apply = cmds.button(label="APPLY", h=32, bgc=color01(70, 160, 90),
+                            annotation="Giữ hẳn các Curve đang xem thử (group GeneratedHair_GRP) và xoá Density Mask\nLần Generate sau là lần mới, cần tô Mask lại\nCurve đã Apply vẫn đổi theo Guide; dời CV của từng Curve (tắt Guide Mode) thì phần chỉnh tay được giữ\nDelete History trên Curve để tách hẳn Curve khỏi Guide\nChuột phải: xoá Curve đang xem thử",
+                            command=apply_generated_curves)
+    cmds.popupMenu(button=3, parent=btn_apply)
+    cmds.menuItem(label="Discard Preview (xoá Curve đang xem thử, giữ Mask)", command=discard_generated_curves)
+    cmds.setParent('..', menu=True)
+    cmds.formLayout(
+        generate_row,
+        edit=True,
+        attachForm=[(btn_generate, "left", 0), (btn_generate, "top", 0), (btn_generate, "bottom", 0),
+                    (btn_apply, "right", 0), (btn_apply, "top", 0), (btn_apply, "bottom", 0)],
+        attachPosition=[(btn_generate, "right", 3, 62), (btn_apply, "left", 3, 62)],
+    )
+    cmds.setParent('..')
+    cmds.setParent('..')
+
+    # ----------------------------------------
+    # 4. Nhóm Edit Curves: Grab, đổi số CV, Duplicate, dùng cho Guide lẫn Curve thường
+    # (Guide Mode ON: tác động Guide, OFF: tác động Curve thường)
+    # ----------------------------------------
+    edit_frame = cmds.frameLayout(label=" 4. Edit Curves ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
+    cmds.columnLayout(adjustableColumn=True, parent=edit_frame, rowSpacing=6)
+    cmds.intSliderGrp('mt_guide_cvs', label='CVs            ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=logic.get_guide_display_setting('guideCVs'), step=1, columnWidth3=(85, 45, 150),
+                      annotation="Không chọn curve: số CV của Guide cắm mới và Curve Generate\nĐang chọn curve: kéo để đổi số CV ngay, giữ gốc và ngọn\nGuide Mode ON: đổi Guide đang chọn - Guide Mode OFF: đổi Curve thường đang chọn\nCurve Generate vẫn bám Guide, phần chỉnh tay được giữ",
+                      dragCommand=lambda v: logic.rebuild_guides_drag(v),
+                      changeCommand=lambda v: logic.rebuild_guides_change(v))
+    cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
+    cmds.button(label="Grab", h=btn_H, bgc=color01(57, 146, 255),
+                annotation="Uốn dáng Guide hoặc Curve bằng brush (giống Grab của Sculpt)\nGuide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường (Curve Generate, Curve vẽ tay)\nĐổi Guide Mode ngay trong lúc đang Grab, không cần thoát tool\nKéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc giữ nguyên trên Proxy\nShift + kéo chuột trái: relax CV (dàn CV cách đều, giữ dáng)\nĐang chọn Guide (Curve) thì chỉ tác động các curve đó\nCtrl + kéo: bỏ chọn curve quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời curve trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
                 command=lambda _: grab_guide())
+    cmds.button(label="Duplicate", h=btn_H, bgc=color01(238, 137, 38),
+                annotation="Duplicate các curve đang chọn mà vẫn giữ thuộc tính (Ctrl+D của Maya làm mất)\nGuide: bản sao vẫn là Guide\nCurve Generate: bản sao vẫn bám Guide, giữ cả phần chỉnh tay\nBản sao nằm đúng chỗ curve gốc và được chọn sẵn: kéo chuột giữa trong Grab để dời trên Proxy\nGuide Mode ON: duplicate Guide - Guide Mode OFF: duplicate Curve",
+                command=duplicate_curves)
     guide_mode_btn = cmds.button('mt_guide_mode_btn', label="Guide Mode: ON", h=btn_H,
-                                 annotation="Bật: chọn và chỉnh được Guide, Curve thường chuyển màu xám, không chọn được\nTắt: Guide chuyển màu xám, không chọn hay chỉnh được, Curve thường chọn lại được\nChuột phải: Clear Guides (bỏ thẻ Guide của mọi Guide)",
+                                 annotation="Chọn đối tượng cho Grab, ô CVs và Duplicate\nBật: chọn và chỉnh được Guide, Curve thường chuyển màu xám, không chọn được\nTắt: ẩn mọi Guide, chỉ còn thấy và chỉnh Curve thường (Guide ẩn vẫn điều khiển Curve Generate)\nCreate Guide tự bật Guide Mode\nChuột phải: Clear Guides (bỏ thẻ Guide của mọi Guide)",
                                  command=toggle_guide_mode)
     cmds.popupMenu(button=3, parent=guide_mode_btn)
     cmds.menuItem(label="Clear Guides (bỏ thẻ Guide của mọi Guide)", command=lambda _: clear_guides())
+    cmds.setParent('..', menu=True)
     cmds.setParent('..')
 
-    # Thiết lập của Grab Guide (lưu bằng optionVar)
+    # Thiết lập của Grab (lưu bằng optionVar)
     cmds.floatSliderGrp('mt_grab_radius', label='Grab Radius    ', field=True, minValue=10.0, maxValue=300.0, fieldMinValue=5.0, fieldMaxValue=1000.0, precision=0, value=logic.get_guide_display_setting('grabRadius'), columnWidth3=(85, 45, 150),
                         annotation="Bán kính vòng brush của Grab Guide (pixel)\nKhi đang Grab: giữ B rồi kéo chuột trái sang ngang để đổi nhanh",
                         dragCommand=lambda v: logic.change_grab_radius(v),
@@ -320,15 +465,84 @@ def show_ui():
                         dragCommand=lambda v: logic.change_grab_select_radius(v),
                         changeCommand=lambda v: logic.change_grab_select_radius(v))
     cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
-    cmds.checkBox('mt_grab_keep_length', label="Giữ độ dài Guide", value=bool(logic.get_guide_display_setting('grabKeepLength')),
-                  annotation="Grab Guide chỉ uốn Guide, không làm Guide dài ra hay ngắn lại\nTắt: kéo được Guide dài ra, gốc vẫn giữ trên Proxy (Shift + kéo để relax lại CV)",
+    cmds.checkBox('mt_grab_keep_length', label="Giữ độ dài", value=bool(logic.get_guide_display_setting('grabKeepLength')),
+                  annotation="Grab chỉ uốn Guide (Curve), không làm dài ra hay ngắn lại\nTắt: kéo được dài ra, gốc vẫn giữ trên Proxy (Shift + kéo để relax lại CV)",
                   changeCommand=lambda v: logic.set_grab_option('grabKeepLength', v))
     cmds.checkBox('mt_grab_collide', label="Không đâm vào Proxy", value=bool(logic.get_guide_display_setting('grabCollide')),
                   annotation="CV bị kéo chìm vào Proxy được đẩy ra ngoài bề mặt",
                   changeCommand=lambda v: logic.set_grab_option('grabCollide', v))
     cmds.setParent('..')
+    update_guide_mode_button()
+    cmds.setParent('..')
 
-    # Hiển thị Guide: màu, độ đậm đường và chấm CV (lưu bằng optionVar, giữ qua các lần mở Maya)
+    # ----------------------------------------
+    # 5. Nhóm Groom Modifiers
+    # ----------------------------------------
+    modifiers_frame = cmds.frameLayout(label=" 5. Groom Modifiers ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
+    cmds.columnLayout(adjustableColumn=True, parent=modifiers_frame, rowSpacing=6)
+    cmds.text(label="Wave & Curl: lượn sóng, xoắn lò xo cho Curve Generate\nCurve vẫn bám Guide, kéo Guide thì sóng chạy theo", align="left", font="boldLabelFont")
+    style_note = "\nĐang chọn Curve Generate: chỉ đổi các Curve đang chọn (chọn group thì đổi cả group)\nKhông chọn: đổi mọi Curve Generate trong scene\nCurve mới Generate luôn thẳng (các ô về 0), cần thì kéo ô sau\nBật sóng, xoắn thì số CV mỗi Curve tự tăng cho đủ mịn khi thả chuột (không tự giảm lại)"
+    style_slider('mt_style_wave_amp', 'styleWaveAmp', 'Wave Amp       ', 0.0, 2.0, 1000.0, 2,
+                 "Biên độ lượn sóng (đơn vị scene), 0 là tắt\nSóng lượn sang ngang, song song bề mặt Proxy" + style_note)
+    style_slider('mt_style_wave_count', 'styleWaveCount', 'Wave Count     ', 0.0, 10.0, 100.0, 1,
+                 "Số sóng trên cả sợi, từ gốc tới ngọn\nCần cả Wave Amp và Wave Count lớn hơn 0 mới có sóng" + style_note)
+    style_slider('mt_style_curl_radius', 'styleCurlRadius', 'Curl Radius    ', 0.0, 2.0, 1000.0, 2,
+                 "Bán kính xoắn lò xo quanh đường flow của Guide (đơn vị scene), 0 là tắt\nDùng chung được với sóng" + style_note)
+    style_slider('mt_style_curl_turns', 'styleCurlTurns', 'Curl Turns     ', 0.0, 15.0, 100.0, 1,
+                 "Số vòng xoắn trên cả sợi, từ gốc tới ngọn\nCần cả Curl Radius và Curl Turns lớn hơn 0 mới có xoắn" + style_note)
+    style_slider('mt_style_random', 'styleRandom', 'Random %       ', 0.0, 100.0, 100.0, 0,
+                 "Mỗi Curve lệch pha, biên độ, tần số và hướng sóng khác nhau một chút cho tự nhiên\n0: mọi Curve lượn giống hệt nhau" + style_note)
+    style_slider('mt_style_root_fade', 'styleRootFade', 'Root Fade %    ', 0.0, 50.0, 100.0, 0,
+                 "Đoạn gốc (phần trăm độ dài sợi) sóng tăng dần từ 0, để chân tóc không bị lệch khỏi gốc" + style_note)
+    cmds.checkBox('mt_style_keep_length', label="Giữ độ dài sợi khi có sóng, xoắn", value=bool(logic.get_guide_display_setting('styleKeepLength')),
+                  annotation="Bật: sợi co lại theo trục Guide để giữ độ dài thật (xoăn nhiều thì ngắn lại, giống tóc thật)\nTắt: trục dài bằng Guide, sợi thật dài hơn" + style_note,
+                  changeCommand=lambda v: logic.curve_style_change('styleKeepLength', int(bool(v))))
+
+    cmds.separator(h=2, style='in')
+    cmds.text(label="Clump: chụm Curve Generate thành lọn theo Guide\nMỗi Curve chụm vào Guide ảnh hưởng nó nhiều nhất", align="left", font="boldLabelFont")
+    style_slider('mt_style_clump', 'styleClump', 'Clump %        ', 0.0, 100.0, 100.0, 0,
+                 "Mức chụm: 0 là tắt, 100 là ngọn các Curve chụm sát vào đường tâm lọn\nGốc đứng yên, càng gần ngọn càng sát\nChụm trước rồi mới cộng sóng, xoắn" + style_note)
+    style_int_slider('mt_style_clump_count', 'styleClumpCount', 'Clump Count    ', 1, 10, 50,
+                     "Số lọn của mỗi nhóm Curve (các Curve cùng Guide chính)\n1: cả nhóm chụm vào Guide\n2, 3...: nhóm chia thành từng ấy lọn đều nhau, mỗi lọn chụm vào một Curve ở giữa lọn" + style_note)
+
+    cmds.separator(h=2, style='in')
+    cmds.text(label="Có thể chọn các đường Curve để phân bố lại cho đồng đều\n(LƯU Ý: Nên chọn từng vùng nhỏ để tốc độ xử lý được trơn tru!!!)", align="left", font="boldLabelFont")
+    cmds.button(label="Distribute / Relax Curves", h=btn_H, annotation="Phân bố lại khoảng cách\ncác đường curve đồng đều", command=lambda _: distribute_curves(iterations=15))
+    
+    cmds.separator(h=2, style='in')
+    
+    # Khối Randomize - Bọc trong rowLayout tự co giãn
+    cmds.text(label="Nếu muốn các đường Curve xoay và xê dịch 1 chút cho ngẫu nhiên\nHãy sử dụng Random Transform", align="left", font="boldLabelFont")
+    cmds.rowLayout(numberOfColumns=2, adjustableColumn=2)
+    cmds.button(label="Random Transform\n(Rot and Move)", w=130, h=52,annotation="Ngẫu nhiên xoay và dịch chuyển\ncác đường Curve 1 khoảng nhỏ", command=lambda _: randomize_curves(cmds.floatSliderGrp('mt_hair_rand_rot', q=True, v=True), cmds.floatSliderGrp('mt_hair_rand_move', q=True, v=True)))
+    
+    cmds.columnLayout(adjustableColumn=True, rowSpacing=2)
+    cmds.floatSliderGrp('mt_hair_rand_rot', label='Rotation ', field=True, minValue=0.0, maxValue=2.0, value=0.3, step=0.1, columnWidth3=(80, 45, 70))
+    cmds.floatSliderGrp('mt_hair_rand_move', label='Position ', field=True, minValue=0.0, maxValue=2.0, value=0.1, step=0.05, columnWidth3=(80, 45, 70))
+    cmds.setParent('..')
+    cmds.setParent('..')
+    # Khối Align - Bọc trong rowLayout tự co giãn
+    cmds.separator(h=2, style='in')
+    cmds.text(label="Nếu muốn các đường Curve xoay lại hướng theo Guide\nHãy sử dụng Align To Guide", align="left", font="boldLabelFont")
+    cmds.checkBox('mt_hair_match', label="Deform to Guide Shape",annotation="Bật: uốn hướng chính (trục) của Curve theo dáng Guide, giữ nguyên sóng, xoắn của Curve\nTắt: chỉ xoay cả Curve quanh gốc cho cùng hướng Guide, giữ nguyên dáng", value=True)
+    cmds.checkBox('mt_hair_pres_len', label="Preserve Hair Length",annotation="Tuỳ chọn giữ cố định chiều dài của đường Curve", value=False)
+    cmds.rowLayout(numberOfColumns=2, adjustableColumn=2)
+    cmds.button(label="Align To Guides", w=130, h=52,annotation="Định hướng lại các Curve đang chọn theo các Guide gần nhất\nChỉ đổi hướng chính của Curve, sóng và xoắn lò xo được giữ\nCurve Generate bị bỏ qua vì đã bám Guide sẵn\nCả lần bấm là một bước undo", command=lambda _: align_and_deform_curves(cmds.checkBox('mt_hair_match', q=True, v=True), cmds.checkBox('mt_hair_pres_len', q=True, v=True), cmds.floatSliderGrp('mt_hair_blend', q=True, v=True), cmds.floatSliderGrp('mt_hair_lift', q=True, v=True)))
+    cmds.columnLayout(adjustableColumn=True, rowSpacing=2)
+    cmds.floatSliderGrp('mt_hair_blend', label='Blend Falloff  ', field=True, minValue=1.0, maxValue=5.0, value=2.0, columnWidth3=(80, 45, 70))
+    cmds.floatSliderGrp('mt_hair_lift', label='Min Lift Angle', field=True, minValue=0.0, maxValue=90.0, value=15.0, columnWidth3=(80, 45, 70))
+    
+    cmds.setParent('..')
+    
+    # ----------------------------------------
+    # 6. Nhóm Display: màu, độ dày, chấm CV của Guide và Curve thường
+    # Chỉ cần chỉnh một lần nên đặt cuối cửa sổ, thu gọn sẵn, sau này thêm thiết lập hiển thị khác vào đây
+    # ----------------------------------------
+    display_frame = cmds.frameLayout(label=" 6. Display ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
+    cmds.columnLayout(adjustableColumn=True, parent=display_frame, rowSpacing=6)
+
+    # Hiển thị Guide (lưu bằng optionVar, giữ qua các lần mở Maya)
+    cmds.text(label="Guide", align="left", font="boldLabelFont")
     cmds.colorSliderGrp('mt_guide_color', label='Guide Color    ', rgb=logic.get_guide_display_setting('guideColor'), columnWidth3=(85, 45, 150),
                         annotation="Màu đường Guide, áp lên mọi Guide trong scene",
                         dragCommand=apply_guide_color,
@@ -352,97 +566,47 @@ def show_ui():
                         annotation="Màu chấm của CV đang chọn",
                         dragCommand=apply_guide_dot_sel_color,
                         changeCommand=apply_guide_dot_sel_color)
+
+    # Hiển thị Curve thường (không phải Guide), lưu bằng optionVar
+    cmds.separator(h=2, style='in')
+    cmds.text(label="Curve thường (Curve Generate, Curve vẽ tay)", align="left", font="boldLabelFont")
+    cmds.checkBox('mt_curve_style', label="Áp màu và độ dày cho Curve thường", value=bool(logic.get_guide_display_setting('curveStyle')),
+                  annotation="Bật: mọi Curve thường trong scene dùng Curve Color và Curve Width bên dưới\nTắt: trả Curve về màu và độ dày mặc định của Maya",
+                  changeCommand=toggle_curve_style)
+    cmds.colorSliderGrp('mt_curve_color', label='Curve Color    ', rgb=logic.get_guide_display_setting('curveColor'), columnWidth3=(85, 45, 150),
+                        annotation="Màu đường Curve thường, áp lên mọi Curve thường trong scene\n(Guide Mode ON thì Curve thường bị khoá, hiện màu xám)",
+                        changeCommand=apply_curve_color)
+    cmds.floatSliderGrp('mt_curve_width', label='Curve Width    ', field=True, minValue=1.0, maxValue=10.0, fieldMaxValue=50.0, precision=1, value=logic.get_guide_display_setting('curveWidth'), columnWidth3=(85, 45, 150),
+                        annotation="Độ dày đường Curve thường, áp lên mọi Curve thường trong scene",
+                        changeCommand=lambda v: logic.change_curve_width(v))
+    cmds.checkBox('mt_curve_show_dots', label="Hiện chấm CV to khi chỉnh CV của Curve", value=bool(logic.get_guide_display_setting('curveShowDots')),
+                  annotation="Chuyển Curve sang Control Vertex (chuột phải hoặc F8) thì mọi CV hiện chấm to\nCV đang chọn đổi sang màu Selected CV\nChọn cả đường Curve ở chế độ Object thì không hiện",
+                  changeCommand=toggle_curve_dots)
+    cmds.floatSliderGrp('mt_curve_dot', label='CV Dot Size    ', field=True, minValue=2.0, maxValue=30.0, fieldMaxValue=100.0, precision=0, value=logic.get_guide_display_setting('curveDotSize'), columnWidth3=(85, 45, 150),
+                        annotation="Cỡ chấm CV của Curve thường, tính bằng pixel",
+                        dragCommand=lambda v: logic.change_curve_dot_setting('curveDotSize', v),
+                        changeCommand=lambda v: logic.change_curve_dot_setting('curveDotSize', v))
+    cmds.colorSliderGrp('mt_curve_dot_color', label='CV Color       ', rgb=logic.get_guide_display_setting('curveDotColor'), columnWidth3=(85, 45, 150),
+                        annotation="Màu chấm của CV chưa chọn (Curve thường)",
+                        dragCommand=lambda *_: apply_curve_dot_color('curveDotColor', 'mt_curve_dot_color'),
+                        changeCommand=lambda *_: apply_curve_dot_color('curveDotColor', 'mt_curve_dot_color'))
+    cmds.colorSliderGrp('mt_curve_dot_sel_color', label='Selected CV    ', rgb=logic.get_guide_display_setting('curveDotSelColor'), columnWidth3=(85, 45, 150),
+                        annotation="Màu chấm của CV đang chọn (Curve thường)",
+                        dragCommand=lambda *_: apply_curve_dot_color('curveDotSelColor', 'mt_curve_dot_sel_color'),
+                        changeCommand=lambda *_: apply_curve_dot_color('curveDotSelColor', 'mt_curve_dot_sel_color'))
     update_guide_dot_controls()
-    update_guide_mode_button()
-    
-    cmds.separator(h=2, style='in')
-    cmds.text(label="Tô Density Mask lên Proxy: trắng sinh nhiều, đen không sinh\nCurve sinh ra lấy dáng và độ dài theo các Guide gần nhất", align="left", font="boldLabelFont")
-
-    cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
-    cmds.button(label="Paint Mask", h=btn_H, bgc=color01(238, 137, 38),
-                annotation="Chọn Proxy và mở Paint Attributes Tool để tô Density Mask\nValue 1 (trắng): sinh nhiều Curve - Value 0 (đen): không sinh - giá trị giữa: sinh thưa\nĐổi Value, Radius, Opacity, Flood trong bảng Tool Settings - giữ B + kéo chuột để đổi cỡ bút\nChuột phải: Fill, Invert, Smooth, Delete Mask",
-                command=paint_density_mask)
-    build_mask_menu(cmds.button(label="Import Image", h=btn_H,
-                                annotation="Nhập ảnh greyscale vào Density Mask theo UV của Proxy\n(trắng sinh nhiều, đen không sinh), rồi có thể Paint Mask để tô thêm\nChuột phải: Fill, Invert, Smooth, Delete Mask",
-                                command=import_density_mask), 3)
-    mask_btn = cmds.button(label="Mask Tools", h=btn_H,
-                           annotation="Bấm để mở menu: Fill trắng, Fill đen, Invert, Smooth, Delete Mask")
-    build_mask_menu(mask_btn, 1)
-    build_mask_menu(mask_btn, 3)
+    update_curve_display_controls()
     cmds.setParent('..')
 
-    cmds.intSliderGrp('mt_gen_count', label='Curve Count    ', field=True, minValue=10, maxValue=2000, fieldMinValue=1, fieldMaxValue=100000, value=logic.get_guide_display_setting('genCount'), step=1, columnWidth3=(85, 45, 150),
-                      annotation="Tổng số Curve sinh ra mỗi lần bấm\nMask chỉ quy định chỗ dày chỗ thưa, không đổi tổng số",
-                      changeCommand=lambda v: logic.set_generate_setting('genCount', v))
-    cmds.intSliderGrp('mt_gen_cvs', label='Curve CVs      ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=logic.get_guide_display_setting('genCVs'), step=1, columnWidth3=(85, 45, 150),
-                      annotation="Số CV của mỗi Curve sinh ra",
-                      changeCommand=lambda v: logic.set_generate_setting('genCVs', v))
-    cmds.floatSliderGrp('mt_gen_length_random', label='Length Random', field=True, minValue=0.0, maxValue=50.0, fieldMinValue=0.0, fieldMaxValue=90.0, precision=0, value=logic.get_guide_display_setting('genLengthRandom'), columnWidth3=(85, 45, 150),
-                        annotation="Độ dài Curve thay đổi ngẫu nhiên +- bao nhiêu phần trăm so với độ dài nội suy từ Guide",
-                        changeCommand=lambda v: logic.set_generate_setting('genLengthRandom', v))
-
-    # GENERATE (xem thử, bấm lại thì thay) và APPLY (giữ hẳn, xoá Mask) chia 60/40 bề rộng
-    generate_row = cmds.formLayout(height=32)
-    btn_generate = cmds.button(label="GENERATE CURVES", h=32, bgc=color01(57, 146, 255),
-                               annotation="Sinh Curve xem thử trên Proxy theo Density Mask, dáng và độ dài nội suy từ các Guide gần nhất\nGốc Curve rải đều, chỗ Mask trắng dày, chỗ xám thưa, chỗ đen không có\nBấm lại (sau khi tô Mask, đổi thông số hay chỉnh Guide) thì Curve xem thử cũ được thay, không sinh chồng\nĐang chọn Face trên Proxy thì chỉ sinh trên các Face đó\nBấm Esc để dừng giữa chừng",
-                               command=generate_curves)
-    btn_apply = cmds.button(label="APPLY", h=32, bgc=color01(70, 160, 90),
-                            annotation="Giữ hẳn các Curve đang xem thử (group GeneratedHair_GRP) và xoá Density Mask\nLần Generate sau là lần mới, cần tô Mask lại\nChuột phải: xoá Curve đang xem thử",
-                            command=apply_generated_curves)
-    cmds.popupMenu(button=3, parent=btn_apply)
-    cmds.menuItem(label="Discard Preview (xoá Curve đang xem thử, giữ Mask)", command=discard_generated_curves)
-    cmds.setParent('..', menu=True)
-    cmds.formLayout(
-        generate_row,
-        edit=True,
-        attachForm=[(btn_generate, "left", 0), (btn_generate, "top", 0), (btn_generate, "bottom", 0),
-                    (btn_apply, "right", 0), (btn_apply, "top", 0), (btn_apply, "bottom", 0)],
-        attachPosition=[(btn_generate, "right", 3, 62), (btn_apply, "left", 3, 62)],
-    )
-    cmds.setParent('..')
-    cmds.setParent('..')
-    
-    # ----------------------------------------
-    # 4. Nhóm Groom Modifiers
-    # ----------------------------------------
-    modifiers_frame = cmds.frameLayout(label=" 4. Groom Modifiers ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
-    cmds.columnLayout(adjustableColumn=True, parent=modifiers_frame, rowSpacing=6)
-    cmds.text(label="Có thể chọn các đường Curve để phân bố lại cho đồng đều\n(LƯU Ý: Nên chọn từng vùng nhỏ để tốc độ xử lý được trơn tru!!!)", align="left", font="boldLabelFont")
-    cmds.button(label="Distribute / Relax Curves", h=btn_H, annotation="Phân bố lại khoảng cách\ncác đường curve đồng đều", command=lambda _: distribute_curves(iterations=15))
-    
-    cmds.separator(h=2, style='in')
-    
-    # Khối Randomize - Bọc trong rowLayout tự co giãn
-    cmds.text(label="Đảo UV ngẫu nhiên của các thẻ tóc đang có UV giống nhau\nHãy quét chọn Curve, sau đó dùng Random Flip UV", align="left", font="boldLabelFont")
-    cmds.button(label="Random Flip UV", h=btn_H,annotation="Đảo UV ngẫu nhiên của các\nthẻ tóc được chọn", command=lambda _: random_flip_uv())
-    cmds.text(label="Nếu muốn các đường Curve xoay và xê dịch 1 chút cho ngẫu nhiên\nHãy sử dụng Random Transform", align="left", font="boldLabelFont")
-    cmds.rowLayout(numberOfColumns=2, adjustableColumn=2)
-    cmds.button(label="Random Transform\n(Rot and Move)", w=130, h=52,annotation="Ngẫu nhiên xoay và dịch chuyển\ncác đường Curve 1 khoảng nhỏ", command=lambda _: randomize_curves(cmds.floatSliderGrp('mt_hair_rand_rot', q=True, v=True), cmds.floatSliderGrp('mt_hair_rand_move', q=True, v=True)))
-    
-    cmds.columnLayout(adjustableColumn=True, rowSpacing=2)
-    cmds.floatSliderGrp('mt_hair_rand_rot', label='Rotation ', field=True, minValue=0.0, maxValue=2.0, value=0.3, step=0.1, columnWidth3=(80, 45, 70))
-    cmds.floatSliderGrp('mt_hair_rand_move', label='Position ', field=True, minValue=0.0, maxValue=2.0, value=0.1, step=0.05, columnWidth3=(80, 45, 70))
-    cmds.setParent('..')
-    cmds.setParent('..')
-    # Khối Align - Bọc trong rowLayout tự co giãn
-    cmds.separator(h=2, style='in')
-    cmds.text(label="Nếu muốn các đường Curve xoay lại hướng theo Guide\nHãy sử dụng Align To Guide", align="left", font="boldLabelFont")
-    cmds.checkBox('mt_hair_match', label="Deform to Guide Shape",annotation="Tuỳ chọn bẻ hình dáng của đường Curve theo Guide", value=True)
-    cmds.checkBox('mt_hair_pres_len', label="Preserve Hair Length",annotation="Tuỳ chọn giữ cố định chiều dài của đường Curve", value=False)
-    cmds.rowLayout(numberOfColumns=2, adjustableColumn=2)
-    cmds.button(label="Align To Guides", w=130, h=52,annotation="Định hướng lại các đường Curve\ntheo các đường Guide", command=lambda _: align_and_deform_curves(cmds.checkBox('mt_hair_match', q=True, v=True), cmds.checkBox('mt_hair_pres_len', q=True, v=True), cmds.floatSliderGrp('mt_hair_blend', q=True, v=True), cmds.floatSliderGrp('mt_hair_lift', q=True, v=True)))
-    cmds.columnLayout(adjustableColumn=True, rowSpacing=2)
-    cmds.floatSliderGrp('mt_hair_blend', label='Blend Falloff  ', field=True, minValue=1.0, maxValue=5.0, value=2.0, columnWidth3=(80, 45, 70))
-    cmds.floatSliderGrp('mt_hair_lift', label='Min Lift Angle', field=True, minValue=0.0, maxValue=90.0, value=15.0, columnWidth3=(80, 45, 70))
-    
-    cmds.setParent('..')
-    
-    # Chọn Guide (hoặc undo/redo) thì slider Guide CVs hiện số CV của Guide đó
+    # Chọn curve (hoặc undo/redo) thì slider CVs hiện số CV của curve đó
     cmds.scriptJob(event=("SelectionChanged", refresh_guide_cvs_slider), parent=window)
+    # Chọn Curve Generate thì ô sóng, xoắn hiện thông số của Curve đó
+    cmds.scriptJob(event=("SelectionChanged", refresh_style_controls), parent=window)
     # Undo/redo: chờ guide_display bật lại chế độ Control Vertex xong rồi mới đọc số CV
     for event in ("Undo", "Redo"):
         cmds.scriptJob(event=(event, lambda: cmds.evalDeferred(refresh_guide_cvs_slider)), parent=window)
+        cmds.scriptJob(event=(event, lambda: cmds.evalDeferred(refresh_style_controls)), parent=window)
 
     cmds.showWindow(window)
     update_proxy_ui_display()
-    logic.start_guide_display()
+    logic.start_guide_display()

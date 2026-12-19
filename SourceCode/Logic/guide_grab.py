@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Công cụ Grab Guide: uốn dáng Guide bằng brush, giống bút Grab của Sculpt.
+"""Công cụ Grab: uốn dáng Guide hoặc Curve bằng brush, giống bút Grab của Sculpt.
 
+- Đối tượng theo chế độ Guide: bật (Guide Mode ON) thì uốn Guide, tắt thì uốn Curve
+  thường (Curve vẽ tay, Curve sinh từ Generate...). Đổi chế độ không cần thoát tool.
+  Mọi mô tả "Guide" bên dưới áp dụng y hệt cho Curve thường khi tắt chế độ Guide.
+  Curve thường đang để kiểu Template hoặc Reference thì brush bỏ qua.
+  Curve sinh từ Generate có history (node mtHairFollow): CV dời bằng brush được Maya
+  giữ dạng tweak, nên Curve vẫn bám Guide và giữ phần đã uốn.
 - Vòng brush đi theo con trỏ trên viewport.
 - Giữ chuột trái kéo: phần Guide nằm trong vòng brush đi theo con trỏ, càng gần
   tâm càng đi nhiều. Xét cả CV lẫn đường curve: đoạn curve nằm trong vòng thì
@@ -271,53 +277,190 @@ def _curve_weights(fn, view, mx, my, radius, visible, weights):
     return best
 
 
-def _near_brush(screen_points, mx, my, radius):
+# ---------------------------------------------------------------------------
+# Đối tượng của brush: Guide (bật chế độ Guide) hoặc Curve thường (tắt)
+# ---------------------------------------------------------------------------
+
+def curve_mode():
+    """Đang uốn Curve thường (tắt chế độ Guide) thay vì Guide."""
+    return not guide_display.editing_guides()
+
+
+def target_label():
+    return 'Curve' if curve_mode() else 'Guide'
+
+
+def _filter_target_shapes(shapes):
+    """Giữ các curve shape (bỏ intermediate) thuộc đối tượng của chế độ hiện tại."""
+    shapes = cmds.ls(shapes, type='nurbsCurve', long=True, noIntermediate=True) or []
+    if not shapes:
+        return []
+    guide_nodes = guide_display.guide_nodes()
+    want_guides = not curve_mode()
+    result = []
+    seen = set()
+    for shape in shapes:
+        if (shape in guide_nodes) != want_guides or shape in seen:
+            continue
+        seen.add(shape)
+        result.append(shape)
+    return result
+
+
+def _all_target_shapes():
+    if curve_mode():
+        return guide_display.plain_curve_shapes()
+    shapes = []
+    for guide in guide_display.all_guides():
+        shape = guide_display.curve_shape(guide)
+        if shape:
+            shapes.append(shape)
+    return shapes
+
+
+def _transform_of(shape):
+    return shape.rsplit('|', 1)[0]
+
+
+def _shapes_under(nodes):
+    """Curve shape của các node: chính node là shape, shape con của transform, và mọi
+    shape nằm dưới group."""
+    nodes = [n for n in nodes if cmds.objExists(n)]
+    if not nodes:
+        return []
+    shapes = cmds.ls(nodes, type='nurbsCurve', long=True) or []
+    shapes += cmds.listRelatives(nodes, allDescendents=True, type='nurbsCurve',
+                                 fullPath=True) or []
+    return shapes
+
+
+def selected_target_shapes():
+    """Shape của các Guide (hoặc Curve thường khi tắt chế độ Guide) đang chọn: chọn
+    transform, shape, CV, group chứa chúng, hoặc đang ở chế độ Control Vertex (hilite)."""
+    selection = cmds.ls(selection=True, long=True, objectsOnly=True) or []
+    for node in cmds.ls(hilite=True, long=True) or []:
+        if node not in selection:
+            selection.append(node)
+    if not selection:
+        return []
+    return _filter_target_shapes(_shapes_under(selection))
+
+
+def _user_locked(path):
+    """Curve đang Template hoặc Reference/Template qua Drawing Override: không cho kéo."""
+    try:
+        fn = om2.MFnDependencyNode(path.node())
+        if fn.findPlug('template', False).asBool():
+            return True
+        if fn.findPlug('overrideEnabled', False).asBool():
+            return fn.findPlug('overrideDisplayType', False).asInt() != 0
+    except RuntimeError:
+        pass
+    return False
+
+
+def _entries(shapes=None):
+    """Mục của các curve brush được xét (shapes: chỉ các shape này, None thì mọi đối tượng
+    của chế độ hiện tại). Chỉ lấy curve đang hiện; Curve thường bị khoá thì bỏ.
+
+    Mỗi mục là dict: guide (transform), shape, path. Vị trí CV trên màn hình được tính
+    lần đầu cần tới rồi giữ lại cho cả lần kéo (camera không đổi khi đang kéo).
+    """
+    if shapes is None:
+        shapes = _all_target_shapes()
+    sel = om2.MSelectionList()
+    names = []
+    for shape in shapes:
+        try:
+            sel.add(shape)
+            names.append(shape)
+        except RuntimeError:
+            pass
+    check_lock = curve_mode()
+    entries = []
+    for i in range(sel.length()):
+        try:
+            path = sel.getDagPath(i)
+        except RuntimeError:
+            continue
+        if not path.isVisible():
+            continue
+        if check_lock and _user_locked(path):
+            continue
+        name = path.fullPathName()
+        entries.append({'guide': _transform_of(name), 'shape': name, 'path': path})
+    return entries
+
+
+def _entry_screen(entry, view):
+    """(điểm CV world, toạ độ màn hình, khung bao màn hình) của mục, tính một lần."""
+    if 'points' not in entry:
+        fn = om2.MFnNurbsCurve(entry['path'])
+        points = [om2.MPoint(p) for p in fn.cvPositions(om2.MSpace.kWorld)]
+        screen = [guide_tool._to_screen(view, p) for p in points]
+        entry['points'] = points
+        entry['screen'] = screen
+        if screen:
+            xs = [p[0] for p in screen]
+            ys = [p[1] for p in screen]
+            entry['box'] = (min(xs), max(xs), min(ys), max(ys))
+        else:
+            entry['box'] = None
+    return entry['points'], entry['screen'], entry['box']
+
+
+def _invalidate(entry):
+    """Curve vừa bị dời CV: lần sau phải đọc lại vị trí."""
+    for key in ('points', 'screen', 'box'):
+        entry.pop(key, None)
+
+
+def _box_near(box, mx, my, radius):
     """Khung bao trên màn hình của các CV có chạm vòng brush không.
 
     Curve luôn nằm trong bao lồi của các CV, nên khung bao không chạm vòng brush
     thì cả curve cũng không chạm, bỏ qua sớm cho nhanh.
     """
-    xs = [p[0] for p in screen_points]
-    ys = [p[1] for p in screen_points]
-    dx = max(min(xs) - mx, 0.0, mx - max(xs))
-    dy = max(min(ys) - my, 0.0, my - max(ys))
+    if box is None:
+        return False
+    dx = max(box[0] - mx, 0.0, mx - box[1])
+    dy = max(box[2] - my, 0.0, my - box[3])
     return dx * dx + dy * dy < radius * radius
 
 
-def _collect_strands(view, mx, my, radius, mesh_fn, only=None, touch_root=False):
-    """Các Guide có CV hoặc đoạn curve nằm trong vòng brush và nhìn thấy được từ camera.
+def _collect_strands(view, mx, my, radius, mesh_fn, only=None, touch_root=False,
+                     entries=None, skip=None):
+    """Các curve có CV hoặc đoạn curve nằm trong vòng brush và nhìn thấy được từ camera.
 
-    only: chỉ xét các Guide này (đường dẫn đầy đủ), None thì xét mọi Guide.
+    only: chỉ xét các shape này, None thì xét mọi đối tượng của chế độ hiện tại.
+    entries: danh sách mục đã dựng sẵn cho cả lần kéo (nhanh hơn khi có nhiều Curve).
+    skip: hàm nhận mục, trả về True thì bỏ qua mục đó.
     touch_root: True khi quét chọn, chạm vào gốc cũng tính (khi kéo thì gốc không tính
     vì gốc không bao giờ dời).
 
-    Trả về (danh sách Guide kèm vị trí gốc và mức ảnh hưởng từng CV, điểm trên curve
+    Trả về (danh sách curve kèm vị trí gốc và mức ảnh hưởng từng CV, điểm trên curve
     gần tâm brush nhất dùng làm độ sâu của mặt phẳng kéo).
     """
+    if entries is None:
+        entries = _entries(only)
     cam_fn = om2.MFnCamera(view.getCamera())
     visible = _visibility_test(mesh_fn, cam_fn)
     strands = []
     best = (0.0, None)
-    guides = guide_display.all_guides() if only is None else list(only)
-    for guide in guides:
-        shape = guide_tool._curve_shape(guide)
-        if not shape:
+    for entry in entries:
+        if skip is not None and skip(entry):
             continue
         try:
-            sel = om2.MSelectionList()
-            sel.add(shape)
-            path = sel.getDagPath(0)
+            points, screen, box = _entry_screen(entry, view)
         except RuntimeError:
+            # Curve đã bị xoá
             continue
-        if not path.isVisible():
+        if len(points) < 2 or not _box_near(box, mx, my, radius):
             continue
-        fn = om2.MFnNurbsCurve(path)
-        points = [om2.MPoint(p) for p in fn.cvPositions(om2.MSpace.kWorld)]
-        if len(points) < 2:
-            continue
-        screen = [guide_tool._to_screen(view, p) for p in points]
-        if not _near_brush(screen, mx, my, radius):
-            continue
+        guide = entry['guide']
+        shape = entry['shape']
+        fn = om2.MFnNurbsCurve(entry['path'])
+        points = list(points)
 
         weights = [0.0] * len(points)
         # CV nằm ngay trong vòng brush (thấy rõ khi đang hiện chấm CV)
@@ -339,7 +482,8 @@ def _collect_strands(view, mx, my, radius, mesh_fn, only=None, touch_root=False)
             continue
         lengths = [0.0] + [points[i].distanceTo(points[i - 1]) for i in range(1, len(points))]
         strands.append({'guide': guide, 'shape': shape, 'orig': points,
-                        'current': list(points), 'weights': weights, 'lengths': lengths})
+                        'current': list(points), 'weights': weights, 'lengths': lengths,
+                        'entry': entry})
     return strands, best[1]
 
 
@@ -486,6 +630,7 @@ def _end_stroke():
     _grab['mode'] = None
     _grab['strands'] = []
     _grab['relax_guides'] = []
+    _grab['entries'] = []
 
 
 def _begin_resize(view, mx, my, action='grab'):
@@ -511,32 +656,23 @@ def _show_resize(view, radius, label=True):
 
 
 # ---------------------------------------------------------------------------
-# Phạm vi tác động và quét chọn Guide
+# Phạm vi tác động và quét chọn Guide (hoặc Curve thường khi tắt chế độ Guide)
 # ---------------------------------------------------------------------------
 
 def _brush_scope():
-    """Các Guide brush được phép kéo: đang chọn Guide thì chỉ các Guide đó,
-    không chọn Guide nào thì None (mọi Guide đang hiện)."""
-    guides = guide_tool.selected_guides()
-    return guides or None
+    """Các curve shape brush được phép kéo: đang chọn Guide (Curve) thì chỉ các curve
+    đó, không chọn thì None (mọi đối tượng đang hiện của chế độ hiện tại)."""
+    return selected_target_shapes() or None
 
 
-def _guides_hilited():
-    """Đang có Guide ở chế độ Control Vertex (nằm trong hilite list)."""
-    for node in cmds.ls(hilite=True, long=True) or []:
-        if guide_display.guide_transform(node):
-            return True
-    return False
-
-
-def _guide_descendants(node):
-    """Các Guide nằm bên dưới một node không phải Guide (ví dụ group chứa Guide)."""
-    children = cmds.listRelatives(node, allDescendents=True, fullPath=True, type='transform') or []
-    return [c for c in children if guide_display.guide_transform(c)]
+def _targets_hilited():
+    """Đang có đối tượng ở chế độ Control Vertex (nằm trong hilite list)."""
+    hilited = cmds.ls(hilite=True, long=True) or []
+    return bool(hilited and _filter_target_shapes(_shapes_under(hilited)))
 
 
 def _select_guides(guides, use_hilite):
-    """Chọn thêm Guide. Đang chỉnh CV của Guide thì đưa vào hilite list để Guide mới
+    """Chọn thêm Guide (Curve). Đang chỉnh CV thì đưa vào hilite list để curve mới
     cũng ở chế độ Control Vertex, không thì chọn transform."""
     if not guides:
         return
@@ -547,10 +683,10 @@ def _select_guides(guides, use_hilite):
 
 
 def _deselect_guides(guides):
-    """Bỏ chọn Guide: bỏ transform, shape, CV của Guide khỏi vùng chọn và hilite list.
+    """Bỏ chọn Guide (Curve): bỏ transform, shape, CV khỏi vùng chọn và hilite list.
 
-    Group chứa Guide đang được chọn thì đổi thành chọn từng Guide trong group, trừ
-    các Guide bị bỏ chọn.
+    Group chứa curve đang được chọn thì đổi thành chọn từng curve trong group, trừ
+    các curve bị bỏ chọn.
     """
     if not guides:
         return
@@ -558,6 +694,12 @@ def _deselect_guides(guides):
     nodes = set(guides)
     nodes.update(cmds.listRelatives(list(guides), shapes=True, fullPath=True) or [])
     selection = cmds.ls(selection=True, long=True) or []
+    # Transform có curve shape thuộc đối tượng ngay bên dưới (không phải group)
+    bases = list(set(item.split('.')[0] for item in selection if '.' not in item))
+    direct = set()
+    if bases:
+        children = cmds.listRelatives(bases, shapes=True, fullPath=True) or []
+        direct = set(_transform_of(s) for s in _filter_target_shapes(children))
     keep = []
     changed = False
     for item in selection:
@@ -565,10 +707,14 @@ def _deselect_guides(guides):
         if base in nodes:
             changed = True
             continue
-        if '.' not in item and not guide_display.guide_transform(base):
-            inside = _guide_descendants(base)
+        if '.' not in item and base not in direct:
+            inside = [_transform_of(s) for s in _filter_target_shapes(_shapes_under([base]))]
             if removing.intersection(inside):
-                keep.extend(g for g in inside if g not in removing and g not in keep)
+                keep_set = set(keep)
+                for node in inside:
+                    if node not in removing and node not in keep_set:
+                        keep.append(node)
+                        keep_set.add(node)
                 changed = True
                 continue
         keep.append(item)
@@ -583,13 +729,17 @@ def _deselect_guides(guides):
 
 
 def _begin_sweep(view, mx, my, add):
-    """Ctrl + kéo: bỏ chọn Guide brush quét qua. Ctrl + Shift + kéo: chọn thêm.
+    """Ctrl + kéo: bỏ chọn curve brush quét qua. Ctrl + Shift + kéo: chọn thêm.
     Cả lần quét là 1 bước undo."""
+    scope_shapes = selected_target_shapes()
+    scope = set(_transform_of(s) for s in scope_shapes)
     _grab.update({
         'mode': 'select' if add else 'deselect',
         'proxy_fn': guide_tool._get_mesh_fn(_grab.get('get_proxy_mesh')),
-        'use_hilite': _guides_hilited(),
-        'sweep_scope': list(guide_tool.selected_guides()),
+        'use_hilite': _targets_hilited(),
+        'sweep_scope': scope,
+        # Chọn thêm thì xét mọi curve, bỏ chọn thì chỉ xét các curve đang chọn
+        'entries': _entries(None if add else scope_shapes),
     })
     cmds.undoInfo(openChunk=True, chunkName='MT_GuideSelect')
     _grab['chunk_open'] = True
@@ -597,7 +747,7 @@ def _begin_sweep(view, mx, my, add):
 
 
 def _sweep_step(view, mx, my):
-    """Một bước quét chọn tại (mx, my). Trả về các Guide vừa đổi trạng thái chọn."""
+    """Một bước quét chọn tại (mx, my). Trả về các curve vừa đổi trạng thái chọn."""
     add = _grab['mode'] == 'select'
     radius = get_radius(select=True)
     guide_display.show_brush(_camera_name(view), mx, my, radius, view,
@@ -605,17 +755,22 @@ def _sweep_step(view, mx, my):
     scope = _grab['sweep_scope']
     if not add and not scope:
         return []
-    strands, _ = _collect_strands(view, mx, my, radius, _grab.get('proxy_fn'),
-                                  only=None if add else scope, touch_root=True)
     if add:
-        changed = [s['guide'] for s in strands if s['guide'] not in scope]
-        _select_guides(changed, _grab['use_hilite'])
-        scope.extend(changed)
+        skip = lambda entry: entry['guide'] in scope
     else:
-        changed = [s['guide'] for s in strands]
+        skip = lambda entry: entry['guide'] not in scope
+    strands, _ = _collect_strands(view, mx, my, radius, _grab.get('proxy_fn'),
+                                  touch_root=True, entries=_grab['entries'], skip=skip)
+    changed = []
+    for strand in strands:
+        if strand['guide'] not in changed:
+            changed.append(strand['guide'])
+    if add:
+        _select_guides(changed, _grab['use_hilite'])
+        scope.update(changed)
+    else:
         _deselect_guides(changed)
-        for guide in changed:
-            scope.remove(guide)
+        scope.difference_update(changed)
     return changed
 
 
@@ -755,7 +910,7 @@ def _begin_relax(view, mx, my):
         'offset': offset,
         'keep_length': bool(guide_display.get_setting('grabKeepLength')),
         'relax_guides': [],
-        'scope': _brush_scope(),
+        'entries': _entries(_brush_scope()),
     })
     cmds.undoInfo(openChunk=True, chunkName='MT_RelaxGuide')
     _grab['chunk_open'] = True
@@ -768,13 +923,14 @@ def _relax_step(view, mx, my):
     guide_display.show_brush(_camera_name(view), mx, my, radius, view,
                              color=guide_display.RELAX_BRUSH_COLOR)
     strands, _ = _collect_strands(view, mx, my, radius, _grab.get('proxy_fn'),
-                                  only=_grab.get('scope'))
+                                  entries=_grab['entries'])
     touched = _grab.setdefault('relax_guides', [])
     added = False
     for strand in strands:
         points = _relax_strand(strand, RELAX_STRENGTH, _grab['keep_length'],
                                _grab['mesh_fn'], _grab['offset'])
         _apply_strand(strand, points)
+        _invalidate(strand['entry'])
         if strand['guide'] not in touched:
             touched.append(strand['guide'])
             added = True
@@ -868,7 +1024,7 @@ def _on_press():
         view, src, direction, mx, my = _cursor(True)
         _press(button, view, src, direction, mx, my, action)
     except Exception as error:
-        cmds.warning("Lỗi Grab Guide: {0}".format(error))
+        cmds.warning("Lỗi Grab: {0}".format(error))
         _end_stroke()
 
 
@@ -910,7 +1066,7 @@ def _on_drag():
         else:
             _drag_grab(view, src, direction, mx, my)
     except Exception as error:
-        cmds.warning("Lỗi khi kéo Grab Guide: {0}".format(error))
+        cmds.warning("Lỗi khi kéo Grab: {0}".format(error))
 
 
 def _on_release():
@@ -1141,9 +1297,18 @@ def start_tool(get_proxy_mesh):
         name=CONTEXT_NAME,
     )
     cmds.setToolTo(CONTEXT_NAME)
+    show_target_message()
+
+
+def show_target_message():
+    """Báo đối tượng đang uốn (Guide hay Curve) và các phím của tool."""
+    label = target_label()
     try:
         cmds.inViewMessage(
-            assistMessage="Kéo chuột trái để uốn Guide (đang chọn Guide thì chỉ uốn Guide đó) - Shift + kéo: relax CV - Ctrl + kéo: bỏ chọn - Ctrl + Shift + kéo: chọn thêm - chuột giữa: dời Guide trên Proxy - giữ B + kéo ngang: cỡ brush (Ctrl + B: cỡ bút chọn) - Q để thoát",
+            assistMessage=("Grab: đang uốn {0} (Guide Mode {1}) - kéo chuột trái: uốn {0} (đang chọn thì chỉ uốn {0} đó) - "
+                           "Shift + kéo: relax CV - Ctrl + kéo: bỏ chọn - Ctrl + Shift + kéo: chọn thêm - "
+                           "chuột giữa: dời {0} trên Proxy - giữ B + kéo ngang: cỡ brush (Ctrl + B: cỡ bút chọn) - "
+                           "Q để thoát").format(label, 'OFF' if curve_mode() else 'ON'),
             position='topCenter',
             fade=True,
         )

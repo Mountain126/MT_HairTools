@@ -25,7 +25,7 @@ LABEL_WIDTH = 95
 # Tên hiện trên đầu bảng Tool Settings
 TOOL_TITLES = {
     guide_tool.CONTEXT_NAME: 'Create Guide',
-    guide_grab.CONTEXT_NAME: 'Grab Guide',
+    guide_grab.CONTEXT_NAME: 'Grab',
 }
 
 # Thiết lập trả về mặc định khi bấm Reset Tool
@@ -146,7 +146,7 @@ def _help(lines):
 
 def _build_create():
     _section('Guide mới')
-    cmds.intSliderGrp('mt_ts_guide_cvs', label='Guide CVs', field=True,
+    cmds.intSliderGrp('mt_ts_guide_cvs', label='CVs', field=True,
                       minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, step=1,
                       value=guide_tool.get_guide_cvs(),
                       columnWidth3=(LABEL_WIDTH, 45, 150), columnAlign3=('right', 'left', 'left'),
@@ -182,15 +182,17 @@ def _build_grab():
                         changeCommand=lambda v: logic.change_grab_select_radius(v, 'mt_ts_select_radius'))
 
     _section('Tuỳ chọn')
-    cmds.checkBox('mt_ts_keep_length', label="Giữ độ dài Guide",
+    cmds.checkBox('mt_ts_keep_length', label="Giữ độ dài",
                   value=bool(guide_display.get_setting('grabKeepLength')),
-                  annotation="Bật: chỉ uốn Guide, không dài ra hay ngắn lại\nTắt: kéo được Guide dài ra, gốc vẫn giữ trên Proxy",
+                  annotation="Bật: chỉ uốn Guide (Curve), không dài ra hay ngắn lại\nTắt: kéo được dài ra, gốc vẫn giữ trên Proxy",
                   changeCommand=lambda v: logic.set_grab_option('grabKeepLength', v, 'mt_ts_keep_length'))
     cmds.checkBox('mt_ts_collide', label="Không đâm vào Proxy",
                   value=bool(guide_display.get_setting('grabCollide')),
                   annotation="CV bị kéo chìm vào Proxy được đẩy ra ngoài bề mặt",
                   changeCommand=lambda v: logic.set_grab_option('grabCollide', v, 'mt_ts_collide'))
     _help([
+        "Guide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường",
+        "(mọi dòng dưới áp dụng cho Guide hoặc Curve theo chế độ)",
         "Kéo chuột trái: uốn Guide, gốc giữ nguyên trên Proxy",
         "Đang chọn Guide thì chỉ tác động các Guide đó",
         "Shift + kéo: relax CV (dàn CV cách đều)",

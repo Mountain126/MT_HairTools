@@ -6,6 +6,8 @@
   (Artisan) của Maya: trắng sinh nhiều, đen không sinh. Có thể nhập ảnh greyscale theo UV.
 - Sinh Curve: gốc rải trên bề mặt theo mật độ của Mask (rải đều kiểu blue noise bằng
   cách loại bớt điểm, Yuksel 2015), dáng và độ dài nội suy từ các Guide gần nhất.
+- Dáng Curve do node mtHairFollow (plugin Plugins/MT_HairFollow.py) tính, nên chỉnh Guide
+  thì Curve đổi theo ngay; CV chỉnh tay trên từng Curve được Maya giữ dạng tweak.
 """
 from __future__ import division
 from __future__ import unicode_literals
@@ -14,6 +16,7 @@ import bisect
 import ctypes
 import heapq
 import math
+import os
 import random
 
 import maya.cmds as cmds
@@ -33,6 +36,7 @@ GENERATED_GROUP = 'GeneratedHair_GRP#'
 GENERATED_CURVE = 'hairCurve#'
 UNDO_CHUNK = 'MT_GenerateCurves'
 APPLY_CHUNK = 'MT_ApplyCurves'
+REBIND_CHUNK = 'MT_RebindCurves'
 
 # Số điểm ứng viên = CANDIDATE_RATIO x số Curve, rồi loại dần còn đúng số Curve
 CANDIDATE_RATIO = 5
@@ -42,11 +46,42 @@ MIN_DENSITY = 0.05
 GUIDE_NEIGHBORS = 4
 # Khoảng đẩy CV ra khỏi Proxy, tính theo đường chéo bounding box của Proxy
 COLLIDE_OFFSET_RATIO = 0.002
-# Kiểm tra Curve chìm vào Proxy: số mẫu giữa hai điểm liền nhau và số lần nâng điểm tối đa
-REFINE_SAMPLES = 4
-REFINE_ITERATIONS = 4
 # Số CV tối thiểu của Curve (degree 3)
 MIN_CVS = 4
+# Plugin node tính dáng Curve theo Guide (SourceCode/Plugins/MT_HairFollow.py)
+FOLLOW_PLUGIN = 'MT_HairFollow'
+FOLLOW_NODE = 'mtHairFollow'
+FOLLOW_NODE_NAME = 'hairFollow#'
+# Attr message trên group Curve, nối tới node mtHairFollow của group
+LINK_ATTR = 'mtHairFollowNode'
+# Sóng và xoắn: (khoá thiết lập trong guide_display, attr trên node, hệ số đổi từ thiết lập
+# sang attr; None là ô tick)
+STYLE_ATTRS = (
+    ('styleWaveAmp', 'waveAmplitude', 1.0),
+    ('styleWaveCount', 'waveCount', 1.0),
+    ('styleCurlRadius', 'curlRadius', 1.0),
+    ('styleCurlTurns', 'curlTurns', 1.0),
+    ('styleRandom', 'styleRandom', 0.01),
+    ('styleRootFade', 'rootFade', 0.01),
+    ('styleKeepLength', 'keepLength', None),
+    ('styleClump', 'clumpAmount', 0.01),
+    ('styleClumpCount', 'clumpCount', 1.0),
+)
+# Thông số được lưu lại giữa các lần dùng; các thông số khác Generate luôn lấy mặc định (0)
+STYLE_SAVED_KEYS = ('styleKeepLength',)
+STYLE_CHUNK = 'MT_CurveStyle'
+# Mảng thông số sóng, xoắn, clump riêng từng Curve trên node (plugin 1.4): mỗi Curve STYLE_STRIDE
+# phần tử theo thứ tự STYLE_ATTRS, giá trị âm là dùng attr chung của node
+CURVE_STYLE_ATTR = 'curveStyles'
+STYLE_STRIDE = len(STYLE_ATTRS)
+STYLE_INHERIT = -1.0
+# Số điểm mỗi chu kỳ sóng, mỗi vòng xoắn; trùng RANDOM_FREQUENCY của plugin; trần số điểm
+SAMPLES_PER_WAVE = 6
+SAMPLES_PER_TURN = 8
+STYLE_RANDOM_FREQUENCY = 0.3
+MAX_STYLE_SAMPLES = 200
+# Thời điểm sửa file plugin lúc nạp; reload() giữ lại giá trị cũ để biết file đã đổi
+_FOLLOW_STATE = globals().get('_FOLLOW_STATE', {'mtime': None})
 
 
 class MaskMissing(RuntimeError):
@@ -454,54 +489,71 @@ def scatter_roots(shape, count, use_mask=True, faces=None, seed=None):
 
 
 # ---------------------------------------------------------------------------
-# Nội suy dáng theo Guide
+# Node mtHairFollow: Curve bám theo Guide theo thời gian thực
 # ---------------------------------------------------------------------------
 
-def _safe_orthogonal(direction, normal):
-    """Thành phần của direction vuông góc với normal; suy biến thì lấy một trục bất kỳ."""
-    vec = direction - normal * (direction * normal)
-    if vec.length() < 1e-6:
-        fallback = om2.MVector(1, 0, 0)
-        if abs(normal * fallback) > 0.99:
-            fallback = om2.MVector(0, 1, 0)
-        vec = fallback - normal * (fallback * normal)
-    return vec.normal()
+def _follow_plugin_path():
+    logic_dir = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(os.path.dirname(logic_dir), 'Plugins', FOLLOW_PLUGIN + '.py')
+    return path.replace('\\', '/')
 
 
-def _frame_matrix(x_axis, y_axis, origin):
-    z_axis = (x_axis ^ y_axis).normal()
-    return om2.MMatrix([x_axis.x, x_axis.y, x_axis.z, 0.0,
-                        y_axis.x, y_axis.y, y_axis.z, 0.0,
-                        z_axis.x, z_axis.y, z_axis.z, 0.0,
-                        origin.x, origin.y, origin.z, 1.0])
+def _follow_plugin_loaded():
+    try:
+        return bool(cmds.pluginInfo(FOLLOW_PLUGIN, query=True, loaded=True))
+    except RuntimeError:
+        return False
 
 
-class _ProxySurface(object):
-    """Tra điểm gần nhất trên Proxy nhanh bằng MMeshIntersector."""
+def load_follow_plugin():
+    """Nạp plugin node mtHairFollow và bật autoload để mở lại scene có node này.
 
-    def __init__(self, shape):
-        dag_path = _dag_path(shape)
-        self.matrix = dag_path.inclusiveMatrix()
-        # Pháp tuyến đổi sang world bằng ma trận nghịch đảo chuyển vị (đúng cả khi scale lệch)
-        self.normal_matrix = self.matrix.inverse().transpose()
-        self.intersector = om2.MMeshIntersector()
-        self.intersector.create(dag_path.node(), self.matrix)
+    Plugin đang nạp từ file khác, hoặc file đã sửa kể từ lần nạp trước, thì gỡ ra nạp lại
+    (chỉ làm được khi scene chưa có node mtHairFollow, không thì báo dùng bản cũ).
+    """
+    path = _follow_plugin_path()
+    if not os.path.isfile(path):
+        raise RuntimeError(u"Không tìm thấy plugin: {}".format(path))
+    mtime = os.path.getmtime(path)
+    if _follow_plugin_loaded():
+        loaded = cmds.pluginInfo(FOLLOW_PLUGIN, query=True, path=True) or ''
+        same = os.path.normcase(os.path.abspath(loaded)) == os.path.normcase(os.path.abspath(path))
+        if same and _FOLLOW_STATE.get('mtime') in (None, mtime):
+            _FOLLOW_STATE['mtime'] = mtime
+            return
+        if cmds.ls(type=FOLLOW_NODE):
+            cmds.warning(u"Plugin {} đã đổi nhưng scene còn node {} nên vẫn chạy bản cũ. "
+                         u"Mở scene mới để nạp bản mới.".format(FOLLOW_PLUGIN, FOLLOW_NODE))
+            _FOLLOW_STATE['mtime'] = mtime
+            return
+        try:
+            cmds.unloadPlugin(FOLLOW_PLUGIN, force=True)
+        except RuntimeError:
+            cmds.warning(u"Chưa gỡ được plugin {} cũ, hãy khởi động lại Maya.".format(FOLLOW_PLUGIN))
+            return
+    cmds.loadPlugin(path, quiet=True)
+    _FOLLOW_STATE['mtime'] = mtime
+    try:
+        # Maya nạp plugin này mỗi lần khởi động, nên mở scene có node mtHairFollow là chạy
+        cmds.pluginInfo(path, edit=True, autoload=True)
+    except RuntimeError:
+        pass
 
-    def closest(self, point):
-        """(điểm gần nhất, pháp tuyến) trong world space.
 
-        point là world space; MMeshIntersector trả kết quả theo object space của mesh.
-        """
-        hit = self.intersector.getClosestPoint(point)
-        world_point = om2.MPoint(hit.point) * self.matrix
-        world_normal = om2.MVector(hit.normal) * self.normal_matrix
-        return world_point, world_normal.normal()
+def follow_nodes(groups):
+    """Các node mtHairFollow gắn với các group Curve."""
+    nodes = []
+    for group in groups:
+        if not cmds.attributeQuery(LINK_ATTR, node=group, exists=True):
+            continue
+        nodes.extend(cmds.listConnections(group + '.' + LINK_ATTR, source=True,
+                                          destination=False) or [])
+    return list(set(nodes))
 
 
-def guide_samples(surface, sample_count):
-    """Dữ liệu các Guide: gốc, hướng tiếp tuyến và sample_count điểm cách đều theo độ dài
-    (trong hệ trục riêng của Guide: Y theo pháp tuyến Proxy, X hướng về ngọn)."""
-    data = []
+def _guide_roots():
+    """[(shape của Guide, gốc MPoint)] của mọi Guide dùng được."""
+    result = []
     for guide in guide_display.all_guides():
         shape = guide_display.curve_shape(guide)
         if not shape:
@@ -510,27 +562,19 @@ def guide_samples(surface, sample_count):
             fn = om2.MFnNurbsCurve(_dag_path(shape))
         except RuntimeError:
             continue
-        length = fn.length()
-        if length < 1e-6:
+        if fn.length() < 1e-6:
             continue
-        root = fn.cvPosition(0, om2.MSpace.kWorld)
-        _, normal = surface.closest(root)
-        tip = fn.getPointAtParam(fn.findParamFromLength(length), om2.MSpace.kWorld)
-        x_axis = _safe_orthogonal(tip - root, normal)
-        inverse = _frame_matrix(x_axis, normal, root).inverse()
-        local = []
-        for k in range(sample_count):
-            fraction = k / float(sample_count - 1)
-            param = fn.findParamFromLength(length * fraction)
-            local.append(om2.MVector(fn.getPointAtParam(param, om2.MSpace.kWorld) * inverse))
-        data.append({'root': om2.MPoint(root), 'tangent': x_axis, 'local': local})
-    return data
+        result.append((shape, fn.cvPosition(0, om2.MSpace.kWorld)))
+    return result
 
 
 def _guide_weights(root, guides):
     """Trọng số các Guide gần nhất (Shepard có bán kính: trọng số về 0 khi Guide rời
-    nhóm gần nhất, nên dáng Curve chuyển mượt giữa các vùng)."""
-    distances = sorted((root.distanceTo(g['root']), index) for index, g in enumerate(guides))
+    nhóm gần nhất, nên dáng Curve chuyển mượt giữa các vùng).
+
+    guides: danh sách (shape, gốc). Trả về [(chỉ số Guide, trọng số đã chuẩn hoá)].
+    """
+    distances = sorted((root.distanceTo(g[1]), index) for index, g in enumerate(guides))
     if distances[0][0] < 1e-6:
         return [(distances[0][1], 1.0)]
     if len(distances) <= GUIDE_NEIGHBORS:
@@ -547,80 +591,465 @@ def _guide_weights(root, guides):
     return [(index, w / total) for index, w in pairs]
 
 
-def interpolate_points(root, normal, guides, sample_count, length_scale=1.0):
-    """Các điểm (world) của một Curve mọc tại root, dáng trộn từ các Guide gần nhất."""
-    weights = _guide_weights(root, guides)
-    tangent = om2.MVector(0, 0, 0)
-    local = [om2.MVector(0, 0, 0) for _ in range(sample_count)]
-    for index, weight in weights:
-        guide = guides[index]
-        tangent += guide['tangent'] * weight
-        for k in range(sample_count):
-            local[k] += guide['local'][k] * weight
-    matrix = _frame_matrix(_safe_orthogonal(tangent, normal), normal, root)
-    return [om2.MPoint(vec * length_scale) * matrix for vec in local]
+def _bind_arrays(root_points, guides):
+    """Mảng bindGuides và bindWeights (GUIDE_NEIGHBORS phần tử mỗi Curve, -1 là trống)
+    cho các gốc root_points (MPoint), theo danh sách Guide (shape, gốc)."""
+    bind_ids, bind_weights = [], []
+    for root in root_points:
+        binds = _guide_weights(root, guides) if guides else []
+        for k in range(GUIDE_NEIGHBORS):
+            if k < len(binds):
+                bind_ids.append(binds[k][0])
+                bind_weights.append(binds[k][1])
+            else:
+                bind_ids.append(-1)
+                bind_weights.append(0.0)
+    return bind_ids, bind_weights
 
 
-def _push_out(points, surface, offset):
-    """Điểm sau gốc nằm trong Proxy thì đẩy ra ngoài bề mặt một khoảng offset."""
-    for k in range(1, len(points)):
-        closest, normal = surface.closest(points[k])
-        if (points[k] - closest) * normal < offset * 0.5:
-            points[k] = closest + normal * offset
+def _create_follow_node(shape, roots, scales, guides, sample_count, default_length):
+    """Tạo node mtHairFollow chứa dữ liệu các Curve, nối Proxy và Guide vào node."""
+    points, normals = [], []
+    for root, normal in roots:
+        points.extend((root.x, root.y, root.z))
+        normals.extend((normal.x, normal.y, normal.z))
+    bind_ids, bind_weights = _bind_arrays([root for root, _ in roots], guides)
+
+    node = cmds.createNode(FOLLOW_NODE, name=FOLLOW_NODE_NAME, skipSelect=True)
+    cmds.setAttr(node + '.rootPoints', points, type='doubleArray')
+    cmds.setAttr(node + '.rootNormals', normals, type='doubleArray')
+    cmds.setAttr(node + '.lengthScales', scales, type='doubleArray')
+    cmds.setAttr(node + '.bindGuides', bind_ids, type='Int32Array')
+    cmds.setAttr(node + '.bindWeights', bind_weights, type='doubleArray')
+    cmds.setAttr(node + '.bindCount', GUIDE_NEIGHBORS)
+    cmds.setAttr(node + '.sampleCount', sample_count)
+    cmds.setAttr(node + '.collideOffset', _diagonal(shape) * COLLIDE_OFFSET_RATIO)
+    cmds.setAttr(node + '.defaultLength', default_length)
+    cmds.connectAttr(shape + '.worldMesh[0]', node + '.inProxy')
+    for index, (guide_shape, _) in enumerate(guides):
+        cmds.connectAttr(guide_shape + '.worldSpace[0]', '{}.inGuides[{}]'.format(node, index))
+    return node
 
 
-def _ep_curve(points):
-    """Curve degree 3 đi qua các điểm (tham số đều: điểm k ở tham số k), tạo trong bộ nhớ.
+# ---------------------------------------------------------------------------
+# Rebind: gắn lại Curve đã sinh với các Guide hiện có
+# ---------------------------------------------------------------------------
 
-    Trả về (MFnNurbsCurve, data): phải giữ data còn sống, data bị thu hồi thì curve hỏng.
+def _long_name(node):
+    found = cmds.ls(node, long=True) if node else None
+    return found[0] if found else None
+
+
+def selected_follow_nodes():
+    """Các node mtHairFollow của Curve Generate (hoặc group của chúng) đang chọn.
+
+    Nhận cả transform, shape, CV và đối tượng đang hilite. Vùng chọn không có Curve
+    Generate nào (ví dụ chỉ chọn Guide) thì trả về danh sách rỗng.
     """
-    data = om2.MFnNurbsCurveData().create()
-    fn = om2.MFnNurbsCurve()
-    point_array = om2.MPointArray()
-    for p in points:
-        point_array.append(p)
-    fn.createWithEditPoints(point_array, 3, om2.MFnNurbsCurve.kOpen, False, False, True, data)
-    return fn, data
+    items = set(cmds.ls(selection=True, long=True, objectsOnly=True) or [])
+    items.update(cmds.ls(hilite=True, long=True) or [])
+    if not items:
+        return []
+    items = list(items)
+    shapes = set(cmds.ls(items, type='nurbsCurve', long=True) or [])
+    shapes.update(cmds.listRelatives(items, allDescendents=True, type='nurbsCurve',
+                                     fullPath=True) or [])
+    nodes = set()
+    for shape in shapes:
+        nodes.update(cmds.listConnections(shape + '.create', source=True, destination=False,
+                                          type=FOLLOW_NODE) or [])
+    return sorted(nodes)
 
 
-def fit_outside(points, surface, offset, iterations=REFINE_ITERATIONS):
-    """Dựng curve đi qua points, giữ cả đoạn giữa các điểm nằm ngoài Proxy.
+def _guide_connections(node):
+    """{chỉ số trong inGuides: (plug nguồn, shape Guide dạng tên dài)} đang nối vào node."""
+    result = {}
+    pairs = cmds.listConnections(node + '.inGuides', source=True, destination=False,
+                                 plugs=True, connections=True) or []
+    for k in range(0, len(pairs) - 1, 2):
+        own, source = pairs[k], pairs[k + 1]
+        try:
+            index = int(own.rsplit('[', 1)[1].rstrip(']'))
+        except (IndexError, ValueError):
+            continue
+        result[index] = (source, _long_name(source.split('.')[0]))
+    return result
 
-    Lấy mẫu từng đoạn giữa hai điểm; mẫu nào chìm thì nâng hai điểm hai đầu đoạn (trừ gốc)
-    theo pháp tuyến, chia theo vị trí mẫu trong đoạn, rồi dựng lại. Trả về (CV, knot).
+
+def _binds_by_shape(bind_ids, bind_weights, shapes, count):
+    """Mỗi Curve một frozenset (shape Guide, trọng số làm tròn) để so bind cũ với bind mới."""
+    result = []
+    for i in range(count):
+        items = []
+        for k in range(GUIDE_NEIGHBORS):
+            j = i * GUIDE_NEIGHBORS + k
+            if j >= len(bind_ids) or j >= len(bind_weights) or bind_ids[j] < 0:
+                continue
+            items.append((shapes.get(bind_ids[j]), round(bind_weights[j], 6)))
+        result.append(frozenset(items))
+    return result
+
+
+def rebind(nodes=None):
+    """Gắn lại Curve Generate với các Guide hiện có trong scene.
+
+    Dùng sau khi thêm Guide (Guide thêm sau Generate chưa ảnh hưởng tới Curve), dời gốc
+    Guide hoặc xoá Guide: trọng số của từng Curve được tính lại theo các Guide gần gốc nhất
+    ở thời điểm này, inGuides của node được nối lại từ đầu. Curve ở xa các Guide vừa đổi
+    vẫn gắn với các Guide cũ, trọng số như cũ nên dáng không đổi. Phần chỉnh tay (tweak)
+    trên từng Curve vẫn được giữ.
+
+    nodes: các node mtHairFollow cần gắn lại; None là mọi node trong scene.
+    Node không có Curve nào đổi Guide thì để nguyên. Cả lần chạy là một bước undo.
+    Trả về (số node đã sửa, số Curve đổi Guide, số Guide).
     """
-    points = list(points)
-    _push_out(points, surface, offset)
-    fn, data = _ep_curve(points)
-    for _ in range(iterations):
-        lifts = [om2.MVector(0, 0, 0) for _ in points]
-        moved = False
-        for span in range(len(points) - 1):
-            for j in range(1, REFINE_SAMPLES + 1):
-                t = j / float(REFINE_SAMPLES + 1)
-                sample = fn.getPointAtParam(span + t, om2.MSpace.kObject)
-                closest, normal = surface.closest(sample)
-                depth = offset * 0.5 - (sample - closest) * normal
-                if depth <= 0.0:
-                    continue
-                moved = True
-                # Gốc phải nằm yên trên bề mặt: đoạn đầu dồn hết cho điểm thứ hai
-                share = (1.0 - t, t) if span > 0 else (0.0, 1.0)
-                for index, part in ((span, share[0]), (span + 1, share[1])):
-                    lift = normal * (depth * part * 1.5)
-                    if lift.length() > lifts[index].length():
-                        lifts[index] = lift
-        if not moved:
-            break
-        for index in range(1, len(points)):
-            points[index] += lifts[index]
-        fn, data = _ep_curve(points)
-    return [(p.x, p.y, p.z) for p in fn.cvPositions(om2.MSpace.kObject)], list(fn.knots())
+    if nodes is None:
+        nodes = cmds.ls(type=FOLLOW_NODE) or []
+    nodes = [n for n in nodes if cmds.objExists(n) and cmds.nodeType(n) == FOLLOW_NODE]
+    guides = _guide_roots()
+    if not nodes or not guides:
+        return 0, 0, len(guides)
+    new_shapes = dict((index, _long_name(shape)) for index, (shape, _) in enumerate(guides))
+
+    edited = 0
+    changed_total = 0
+    cmds.undoInfo(openChunk=True, chunkName=REBIND_CHUNK)
+    try:
+        for node in nodes:
+            points = cmds.getAttr(node + '.rootPoints') or []
+            roots = [om2.MPoint(points[i], points[i + 1], points[i + 2])
+                     for i in range(0, len(points) - 2, 3)]
+            if not roots:
+                continue
+            old = _guide_connections(node)
+            old_ids = cmds.getAttr(node + '.bindGuides') or []
+            old_weights = cmds.getAttr(node + '.bindWeights') or []
+            # Node tạo ở bản khác có thể dùng số Guide mỗi Curve khác GUIDE_NEIGHBORS
+            if cmds.getAttr(node + '.bindCount') != GUIDE_NEIGHBORS:
+                old_ids, old_weights = [], []
+            bind_ids, bind_weights = _bind_arrays(roots, guides)
+            before = _binds_by_shape(old_ids, old_weights,
+                                     dict((k, v[1]) for k, v in old.items()), len(roots))
+            after = _binds_by_shape(bind_ids, bind_weights, new_shapes, len(roots))
+            changed = sum(1 for a, b in zip(before, after) if a != b)
+            if not changed:
+                continue
+
+            for index, (source, _) in old.items():
+                cmds.disconnectAttr(source, '{}.inGuides[{}]'.format(node, index))
+            for index in cmds.getAttr(node + '.inGuides', multiIndices=True) or []:
+                cmds.removeMultiInstance('{}.inGuides[{}]'.format(node, index), b=True)
+            cmds.setAttr(node + '.bindGuides', bind_ids, type='Int32Array')
+            cmds.setAttr(node + '.bindWeights', bind_weights, type='doubleArray')
+            cmds.setAttr(node + '.bindCount', GUIDE_NEIGHBORS)
+            for index, (guide_shape, _) in enumerate(guides):
+                cmds.connectAttr(guide_shape + '.worldSpace[0]',
+                                 '{}.inGuides[{}]'.format(node, index))
+            edited += 1
+            changed_total += changed
+    finally:
+        cmds.undoInfo(closeChunk=True)
+    return edited, changed_total, len(guides)
 
 
-def straight_points(root, normal, length, sample_count):
-    step = length / float(sample_count - 1)
-    return [root + normal * (step * k) for k in range(sample_count)]
+# ---------------------------------------------------------------------------
+# Sóng và xoắn: thông số trên node mtHairFollow, Curve vẫn bám Guide
+# ---------------------------------------------------------------------------
+
+def style_settings():
+    """{khoá thiết lập: giá trị} cho lần Generate mới: giá trị mặc định (0, Curve thẳng),
+    riêng các khoá trong STYLE_SAVED_KEYS lấy thiết lập đã lưu."""
+    return dict((key, guide_display.get_setting(key) if key in STYLE_SAVED_KEYS
+                 else guide_display.DEFAULTS[key]) for key, _, _ in STYLE_ATTRS)
+
+
+def style_from_settings():
+    """{attr: giá trị} sóng, xoắn, clump ghi lên node khi Generate (xem style_settings)."""
+    settings = style_settings()
+    values = {}
+    for key, attr, factor in STYLE_ATTRS:
+        value = settings[key]
+        values[attr] = bool(value) if factor is None else float(value) * factor
+    return values
+
+
+def settings_from_node(node, index=None):
+    """{khoá thiết lập: giá trị} của node, hoặc của Curve thứ index trong node (đã gộp
+    thông số riêng với thông số chung). None nếu node chưa có attr sóng (plugin cũ)."""
+    if not has_style_attrs(node):
+        return None
+    if index is None:
+        values = node_style(node)
+    else:
+        values = curve_style(node, index)
+    result = {}
+    for key, attr, factor in STYLE_ATTRS:
+        value = values[attr]
+        result[key] = int(bool(value)) if factor is None else float(value) / factor
+    return result
+
+
+def has_style_attrs(node):
+    """Node có đủ attr sóng, xoắn, clump (plugin 1.4 trở lên; node của bản cũ thì phải mở
+    lại scene sau khi nạp plugin mới)."""
+    return bool(node) and cmds.objExists(node) and cmds.attributeQuery(
+        STYLE_ATTRS[-1][1], node=node, exists=True)
+
+
+def has_curve_styles(node):
+    """Node có mảng thông số riêng từng Curve đúng định dạng hiện tại (plugin 1.4 trở lên:
+    bản 1.3 có mảng nhưng mỗi Curve chỉ 7 phần tử)."""
+    return has_style_attrs(node) and cmds.attributeQuery(
+        CURVE_STYLE_ATTR, node=node, exists=True)
+
+
+def node_style(node):
+    """{attr: giá trị} sóng, xoắn chung của node (ô tick đổi thành 1.0 hoặc 0.0)."""
+    return dict((attr, float(cmds.getAttr(node + '.' + attr))) for _, attr, _ in STYLE_ATTRS)
+
+
+def curve_styles_array(node):
+    """Mảng curveStyles của node (list), node chưa có attr thì trả về list rỗng."""
+    if not has_curve_styles(node):
+        return []
+    return list(cmds.getAttr(node + '.' + CURVE_STYLE_ATTR) or [])
+
+
+def curve_style(node, index, base=None, styles=None):
+    """{attr: giá trị} sóng, xoắn của Curve thứ index: giá trị riêng (không âm) nếu có,
+    không thì giá trị chung của node. base, styles: truyền vào khi gọi cho nhiều Curve."""
+    if base is None:
+        base = node_style(node)
+    if styles is None:
+        styles = curve_styles_array(node)
+    start = index * STYLE_STRIDE
+    entry = styles[start:start + STYLE_STRIDE]
+    result = {}
+    for k, (_, attr, _) in enumerate(STYLE_ATTRS):
+        if k < len(entry) and entry[k] >= 0.0:
+            result[attr] = entry[k]
+        else:
+            result[attr] = base[attr]
+    return result
+
+
+def write_style(node, indices, attr, value, styles=None):
+    """Đổi một thông số sóng, xoắn trên node.
+
+    indices None: đổi attr chung của node và bỏ giá trị riêng của thông số này ở mọi Curve
+    (cả node theo giá trị mới). indices là danh sách chỉ số Curve: chỉ ghi giá trị riêng
+    cho các Curve đó. styles: mảng curveStyles đang có (đọc sẵn khi kéo ô cho nhanh).
+    Trả về mảng curveStyles sau khi ghi để dùng cho bước kéo sau.
+    """
+    k = [a for _, a, _ in STYLE_ATTRS].index(attr)
+    if styles is None:
+        styles = curve_styles_array(node)
+    plug = node + '.' + CURVE_STYLE_ATTR
+    if indices is None:
+        set_node_style(node, {attr: value})
+        if any(styles[j] >= 0.0 for j in range(k, len(styles), STYLE_STRIDE)):
+            for j in range(k, len(styles), STYLE_STRIDE):
+                styles[j] = STYLE_INHERIT
+            if all(v < 0.0 for v in styles):
+                styles = []
+            cmds.setAttr(plug, styles, type='doubleArray')
+        return styles
+    if not indices:
+        return styles
+    size = (max(indices) + 1) * STYLE_STRIDE
+    if len(styles) < size:
+        styles.extend([STYLE_INHERIT] * (size - len(styles)))
+    number = float(value)
+    changed = False
+    for index in indices:
+        j = index * STYLE_STRIDE + k
+        if styles[j] != number:
+            styles[j] = number
+            changed = True
+    if changed:
+        cmds.setAttr(plug, styles, type='doubleArray')
+    return styles
+
+
+def curve_count(node):
+    """Số Curve của node (theo rootPoints)."""
+    return len(cmds.getAttr(node + '.rootPoints') or []) // 3
+
+
+def style_samples(values):
+    """Số điểm tối thiểu mỗi Curve để thể hiện đủ sóng và xoắn (0: không cần thêm).
+
+    Mỗi chu kỳ sóng cần khoảng SAMPLES_PER_WAVE điểm, mỗi vòng xoắn SAMPLES_PER_TURN điểm,
+    tính cả phần tần số tăng do độ ngẫu nhiên, thêm 2 điểm cho đoạn gốc.
+    """
+    per = 0.0
+    if values.get('waveAmplitude', 0.0) > 0.0:
+        per = max(per, values.get('waveCount', 0.0) * SAMPLES_PER_WAVE)
+    if values.get('curlRadius', 0.0) > 0.0:
+        per = max(per, values.get('curlTurns', 0.0) * SAMPLES_PER_TURN)
+    if per <= 0.0:
+        return 0
+    per *= 1.0 + STYLE_RANDOM_FREQUENCY * values.get('styleRandom', 0.0)
+    return min(int(math.ceil(per)) + 2, MAX_STYLE_SAMPLES)
+
+
+def set_node_style(node, values):
+    """Ghi thông số sóng, xoắn lên node (bỏ qua attr bị khoá hoặc bị nối)."""
+    for attr, value in values.items():
+        plug = node + '.' + attr
+        if not cmds.attributeQuery(attr, node=node, exists=True):
+            continue
+        if not cmds.getAttr(plug, settable=True):
+            continue
+        if cmds.getAttr(plug) != value:
+            cmds.setAttr(plug, value)
+
+
+def _curve_shapes_by_index(node):
+    """{chỉ số trong outCurves: shape Curve (tên dài)} của node."""
+    result = {}
+    pairs = cmds.listConnections(node + '.outCurves', source=False, destination=True,
+                                 plugs=True, connections=True, shapes=True) or []
+    for k in range(0, len(pairs) - 1, 2):
+        own, target = pairs[k], pairs[k + 1]
+        try:
+            index = int(own.rsplit('[', 1)[1].rstrip(']'))
+        except (IndexError, ValueError):
+            continue
+        shape = _long_name(target.split('.')[0])
+        if shape:
+            result[index] = shape
+    return result
+
+
+def ensure_style_samples(node, indices=None):
+    """Tăng số điểm các Curve của node lên đủ thể hiện sóng, xoắn của từng Curve (không giảm).
+
+    indices: chỉ xét các Curve này, None là mọi Curve của node. Ghi curveSamples từng Curve
+    và đặt lại tweak theo số CV mới như ô CVs, nên phần chỉnh tay vẫn giữ. Trả về số Curve
+    đã tăng số CV.
+    """
+    from SourceCode.Logic import guide_tool
+    if not cmds.attributeQuery(guide_tool.FOLLOW_SAMPLES_ATTR, node=node, exists=True):
+        return 0
+    base = node_style(node)
+    styles = curve_styles_array(node)
+    shared_needed = style_samples(base)
+    if not shared_needed and not any(v >= 0.0 for v in styles):
+        return 0
+    default = max(2, cmds.getAttr(node + '.sampleCount'))
+    samples = list(cmds.getAttr(node + '.' + guide_tool.FOLLOW_SAMPLES_ATTR) or [])
+    shapes = _curve_shapes_by_index(node)
+    if indices is None:
+        indices = sorted(shapes)
+    # Gom theo số điểm cần có để mỗi nhóm ghi curveSamples một lần
+    groups = {}
+    for index in indices:
+        shape = shapes.get(index)
+        if not shape:
+            continue
+        start = index * STYLE_STRIDE
+        if any(v >= 0.0 for v in styles[start:start + STYLE_STRIDE]):
+            needed = style_samples(curve_style(node, index, base, styles))
+        else:
+            needed = shared_needed
+        if not needed:
+            continue
+        current = samples[index] if index < len(samples) and samples[index] > 0 else default
+        if current >= needed:
+            continue
+        count = current + 2
+        tweak_indices = cmds.getAttr(shape + '.controlPoints', multiIndices=True) or []
+        groups.setdefault(needed, []).append({
+            'node': node, 'index': index, 'shape': shape, 'count': count,
+            'tweaks': guide_tool._read_tweaks(shape, count) if tweak_indices else {},
+            'tweak_indices': tweak_indices})
+    total = 0
+    for needed, items in sorted(groups.items()):
+        guide_tool._rebuild_follow(items, needed + 2)
+        total += len(items)
+    return total
+
+
+def _follow_link(shape):
+    """(node mtHairFollow, chỉ số Curve trong node) nếu shape là Curve Generate, không thì None."""
+    plugs = cmds.listConnections(shape + '.create', source=True, destination=False,
+                                 plugs=True) or []
+    for plug in plugs:
+        node, attr = plug.split('.', 1)
+        if not attr.startswith('outCurves[') or cmds.nodeType(node) != FOLLOW_NODE:
+            continue
+        try:
+            return node, int(attr[len('outCurves['):].split(']')[0])
+        except ValueError:
+            continue
+    return None
+
+
+def selected_follow_curves():
+    """{node mtHairFollow: tập chỉ số Curve} của các Curve Generate đang chọn.
+
+    Nhận transform, shape, CV, group chứa Curve và đối tượng đang hilite. Vùng chọn không có
+    Curve Generate nào thì trả về dict rỗng.
+    """
+    items = set(cmds.ls(selection=True, long=True, objectsOnly=True) or [])
+    items.update(cmds.ls(hilite=True, long=True) or [])
+    if not items:
+        return {}
+    items = list(items)
+    shapes = set(cmds.ls(items, type='nurbsCurve', long=True) or [])
+    shapes.update(cmds.listRelatives(items, allDescendents=True, type='nurbsCurve',
+                                     fullPath=True) or [])
+    result = {}
+    for shape in shapes:
+        link = _follow_link(shape)
+        if link:
+            result.setdefault(link[0], set()).add(link[1])
+    return result
+
+
+def style_targets():
+    """Nơi ô sóng, xoắn tác động: danh sách (node mtHairFollow, chỉ số Curve hoặc None).
+
+    Đang chọn Curve Generate: chỉ các Curve đó (chọn đủ mọi Curve của một node thì tính
+    là cả node, None). Không chọn Curve Generate nào: mọi node trong scene, cả node.
+    """
+    selected = selected_follow_curves()
+    if not selected:
+        return [(node, None) for node in cmds.ls(type=FOLLOW_NODE) or []]
+    targets = []
+    for node in sorted(selected):
+        if not cmds.objExists(node):
+            continue
+        indices = sorted(selected[node])
+        if len(indices) >= curve_count(node):
+            indices = None
+        targets.append((node, indices))
+    return targets
+
+
+def first_selected_follow_curve(limit=20):
+    """(node mtHairFollow, chỉ số Curve) của Curve Generate chọn đầu tiên, không có thì None.
+    Chọn group thì chỉ số là None (thông số chung của node). Chỉ xét vài đối tượng đầu
+    cho nhanh."""
+    items = cmds.ls(selection=True, long=True, objectsOnly=True) or []
+    for item in items[:limit]:
+        group = False
+        if cmds.objectType(item, isType='nurbsCurve'):
+            shapes = [item]
+        else:
+            shapes = cmds.listRelatives(item, shapes=True, type='nurbsCurve',
+                                        fullPath=True) or []
+            if not shapes:
+                # Chọn group: lấy curve đầu tiên bên trong
+                group = True
+                shapes = (cmds.listRelatives(item, allDescendents=True, type='nurbsCurve',
+                                             fullPath=True) or [])[:1]
+        for shape in shapes:
+            link = _follow_link(shape)
+            if link:
+                return (link[0], None) if group else link
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -628,18 +1057,24 @@ def straight_points(root, normal, length, sample_count):
 # ---------------------------------------------------------------------------
 
 def generate(shape, count, cvs, length_random=0.0, default_length=None, seed=None,
-             select=True):
+             select=True, style=None):
     """Sinh Curve trên Proxy theo Mask và Guide.
 
     - Đang chọn face của Proxy: chỉ sinh trên các face đó (vẫn nhân với Mask nếu có).
     - Không chọn face: cần có Mask, sinh trên mọi chỗ Mask khác đen.
     - Chưa có Guide: Curve mọc thẳng theo pháp tuyến, dài default_length.
 
+    Dáng Curve do node mtHairFollow tính từ các Guide gần nhất, nên chỉnh Guide thì Curve
+    đổi theo ngay (cả sau khi Apply). Dời CV của từng Curve thì Maya giữ độ lệch đó (tweak)
+    cộng lên dáng theo Guide. Delete History trên Curve thì Curve tách khỏi Guide.
+
     cvs: số CV của mỗi Curve (curve dựng bằng edit point nên có cvs - 2 điểm đi qua).
     length_random: độ dài ngẫu nhiên trong khoảng +-length_random (0..1).
     Curve sinh ra nằm trong group xem thử: Generate lại thì group xem thử cũ bị xoá
     (cùng bước undo), chỉ Apply mới giữ lại hẳn.
     select: chọn các Curve mới sau khi sinh.
+    style: {attr: giá trị} sóng, xoắn ghi lên node (style_from_settings()); có sóng thì số
+    điểm mỗi Curve tăng lên đủ thể hiện sóng (style_samples), không giảm dưới cvs.
     Trả về (group, danh sách Curve, số Curve xem thử cũ đã bị thay).
     """
     count = int(count)
@@ -653,48 +1088,54 @@ def generate(shape, count, cvs, length_random=0.0, default_length=None, seed=Non
     if faces is None and max(get_mask(shape) or [0.0]) <= 0.0:
         raise RuntimeError(u"Density Mask đang đen toàn bộ: hãy tô trắng vùng cần sinh Curve.")
 
+    load_follow_plugin()
     roots = scatter_roots(shape, count, use_mask=True, faces=faces, seed=seed)
     if not roots:
         raise RuntimeError(u"Không có vùng nào để sinh Curve (Mask đen trên các Face đã chọn).")
 
-    sample_count = cvs - 2
-    surface = _ProxySurface(shape)
-    offset = _diagonal(shape) * COLLIDE_OFFSET_RATIO
-    guides = guide_samples(surface, sample_count)
+    guides = _guide_roots()
     if not guides:
         cmds.warning(u"Chưa có Guide: Curve mọc thẳng theo pháp tuyến của Proxy.")
-        if default_length is None:
-            default_length = _diagonal(shape) * 0.15
+    if default_length is None:
+        default_length = _diagonal(shape) * 0.15
+    scales = [1.0 + random.uniform(-length_random, length_random) if length_random else 1.0
+              for _ in roots]
 
     curves = []
     replaced = 0
+    group = None
     progress = _Progress(len(roots))
     cmds.undoInfo(openChunk=True, chunkName=UNDO_CHUNK)
     try:
         replaced = discard_preview()
-        for root, normal in roots:
-            scale = 1.0 + random.uniform(-length_random, length_random) if length_random else 1.0
-            if guides:
-                points = interpolate_points(root, normal, guides, sample_count, scale)
+        sample_count = max(cvs - 2, style_samples(style) if style else 0)
+        node = _create_follow_node(shape, roots, scales, guides, sample_count, default_length)
+        if style:
+            if has_style_attrs(node):
+                set_node_style(node, style)
             else:
-                points = straight_points(root, normal, default_length * scale, sample_count)
-            # Cả đường Curve (không chỉ các điểm) nằm ngoài Proxy
-            cv_points, knots = fit_outside(points, surface, offset)
-            curve = cmds.curve(degree=3, point=cv_points, knot=knots, name=GENERATED_CURVE)
+                cmds.warning(u"Plugin {} đang chạy bản cũ chưa có sóng, xoắn: mở scene mới "
+                             u"hoặc khởi động lại Maya.".format(FOLLOW_PLUGIN))
+        group = cmds.createNode('transform', name=PREVIEW_GROUP, skipSelect=True)
+        cmds.addAttr(group, longName=PREVIEW_ATTR, attributeType='bool')
+        cmds.setAttr(group + '.' + PREVIEW_ATTR, True)
+        cmds.addAttr(group, longName=LINK_ATTR, attributeType='message')
+        cmds.connectAttr(node + '.message', group + '.' + LINK_ATTR)
+        group = cmds.ls(group, long=True)[0]
+        for index, (root, _) in enumerate(roots):
+            curve = cmds.createNode('transform', name=GENERATED_CURVE, parent=group,
+                                    skipSelect=True)
+            curve_shape = cmds.createNode('nurbsCurve', name=curve.split('|')[-1] + 'Shape',
+                                          parent=curve, skipSelect=True)
+            cmds.connectAttr('{}.outCurves[{}]'.format(node, index), curve_shape + '.create')
             cmds.xform(curve, worldSpace=True, pivots=(root.x, root.y, root.z))
             curves.append(curve)
             if progress.step():
                 break
-        group = None
-        if curves:
-            group = cmds.group(empty=True, name=PREVIEW_GROUP)
-            cmds.addAttr(group, longName=PREVIEW_ATTR, attributeType='bool')
-            cmds.setAttr(group + '.' + PREVIEW_ATTR, True)
-            curves = cmds.parent(curves, group)
-            if select:
-                cmds.select(curves, replace=True)
-            else:
-                cmds.select(clear=True)
+        if select and curves:
+            cmds.select(curves, replace=True)
+        else:
+            cmds.select(clear=True)
     finally:
         progress.end()
         cmds.undoInfo(closeChunk=True)
@@ -714,18 +1155,23 @@ def _curves_in(groups):
 
 
 def discard_preview():
-    """Xoá các Curve đang xem thử, trả về số Curve đã xoá."""
+    """Xoá các Curve đang xem thử cùng node mtHairFollow của chúng, trả về số Curve đã xoá."""
     groups = preview_groups()
     if not groups:
         return 0
     count = len(_curves_in(groups))
+    nodes = follow_nodes(groups)
     cmds.delete(groups)
+    nodes = [n for n in nodes if cmds.objExists(n)]
+    if nodes:
+        cmds.delete(nodes)
     return count
 
 
 def apply_preview(shape):
     """Giữ hẳn các Curve đang xem thử và xoá Density Mask (lần Generate sau là lần mới,
-    phải tô Mask lại). Trả về (danh sách group đã Apply, số Curve)."""
+    phải tô Mask lại). Curve đã Apply vẫn bám theo Guide. Trả về (danh sách group đã Apply,
+    số Curve)."""
     groups = preview_groups()
     if not groups:
         return [], 0

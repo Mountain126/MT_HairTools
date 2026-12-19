@@ -7,7 +7,7 @@
 - Ctrl+Click vào gốc Guide: xoá Guide.
 - Q (hoặc chọn tool khác): thoát.
 
-Ngoài ra có rebuild Guide đang chọn về số CV mới (kéo slider Guide CVs).
+Ngoài ra có rebuild số CV của Guide hoặc Curve thường đang chọn (kéo slider CVs).
 """
 from __future__ import unicode_literals
 
@@ -58,8 +58,8 @@ def mark_as_guide(transform):
 
 
 def get_guide_cvs():
-    """Số CV của Guide mới (thiết lập guideCVs, đổi bằng slider Guide CVs khi không chọn
-    Guide nào hoặc trong bảng Tool Settings của Create Guide)."""
+    """Số CV của Guide mới và Curve Generate (thiết lập guideCVs, đổi bằng slider CVs khi
+    không chọn curve nào hoặc trong bảng Tool Settings của Create Guide)."""
     try:
         cvs = guide_display.get_setting('guideCVs')
     except (KeyError, RuntimeError):
@@ -68,15 +68,15 @@ def get_guide_cvs():
 
 
 def set_new_guide_cvs(value, skip=()):
-    """Lưu số CV của Guide mới và cập nhật các slider đang mở.
+    """Lưu số CV của Guide mới (và Curve Generate), cập nhật các slider đang mở.
 
-    Slider Guide CVs ở cửa sổ tool chỉ được cập nhật khi không chọn Guide nào, vì lúc
-    chọn Guide nó hiện số CV của Guide đó.
+    Slider CVs ở cửa sổ tool chỉ được cập nhật khi không chọn curve nào, vì lúc chọn
+    curve nó hiện số CV của curve đó.
     """
     value = max(int(value), MIN_CVS)
     guide_display.set_setting('guideCVs', value)
     skip = tuple(skip)
-    if selected_guides():
+    if selected_curves():
         skip += ('mt_guide_cvs',)
     guide_display.sync_controls('guideCVs', value, skip)
     return value
@@ -456,11 +456,16 @@ def exit_tool():
 
 
 # ---------------------------------------------------------------------------
-# Rebuild Guide
+# Rebuild số CV (ô CVs): dùng cho Guide lẫn Curve thường
 # ---------------------------------------------------------------------------
 
-# sources: {long name Guide: dữ liệu curve_data() chụp lúc bắt đầu kéo slider}
-_rebuild = globals().get('_rebuild', {'sources': None})
+# sources: {long name transform: dữ liệu chụp lúc bắt đầu kéo slider}
+#   Guide và Curve thường: (cvs, knots, degree) của curve_data()
+#   Curve Generate (bám Guide qua node mtHairFollow): dict, xem _follow_source()
+_rebuild = globals().get('_rebuild', {'sources': None, 'skipped': 0})
+
+FOLLOW_NODE = 'mtHairFollow'
+FOLLOW_SAMPLES_ATTR = 'curveSamples'
 
 
 def selected_guides():
@@ -471,6 +476,43 @@ def selected_guides():
     """
     if not guide_display.editing_guides():
         return []
+    return _selected_transforms(guide_display.guide_transform)
+
+
+def selected_curves():
+    """Các curve mà ô CVs (và Grab) tác động, theo chế độ Guide giống Grab: bật thì các
+    Guide đang chọn, tắt thì các Curve thường đang chọn (Curve Generate, Curve vẽ tay).
+    Nhận chọn transform, shape, CV, group chứa curve hoặc curve đang ở chế độ Control Vertex.
+    """
+    if guide_display.editing_guides():
+        return _selected_transforms(guide_display.guide_transform)
+    return _selected_transforms(guide_display.plain_curve_transform)
+
+
+def last_selected_curve():
+    """Curve chọn sau cùng theo chế độ Guide (như selected_curves), không có thì None.
+
+    Dừng ngay ở curve đầu tiên tìm được tính từ cuối vùng chọn, nên chọn cả nghìn Curve
+    vẫn nhanh (gọi mỗi lần đổi vùng chọn để slider CVs hiện số CV).
+    """
+    to_transform = (guide_display.guide_transform if guide_display.editing_guides()
+                    else guide_display.plain_curve_transform)
+    selection = cmds.ls(selection=True, long=True, objectsOnly=True) or []
+    selection += cmds.ls(hilite=True, long=True) or []
+    for node in reversed(selection):
+        transform = to_transform(node)
+        if transform:
+            return transform
+    for node in reversed(selection):
+        for child in cmds.listRelatives(node, allDescendents=True, fullPath=True,
+                                        type='transform') or []:
+            transform = to_transform(child)
+            if transform:
+                return transform
+    return None
+
+
+def _selected_transforms(to_transform):
     selection = cmds.ls(selection=True, long=True, objectsOnly=True) or []
     for node in cmds.ls(hilite=True, long=True) or []:
         if node not in selection:
@@ -481,15 +523,17 @@ def selected_guides():
     nodes += cmds.listRelatives(selection, allDescendents=True, fullPath=True,
                                 type='transform') or []
     result = []
+    seen = set()
     for node in nodes:
-        guide = guide_display.guide_transform(node)
-        if guide and guide not in result:
-            result.append(guide)
+        transform = to_transform(node)
+        if transform and transform not in seen:
+            seen.add(transform)
+            result.append(transform)
     return result
 
 
 def curve_data(guide):
-    """Đọc CV (object space), knot và degree của Guide; curve khép kín thì trả về None."""
+    """Đọc CV (object space), knot và degree của curve; curve khép kín thì trả về None."""
     shape = _curve_shape(guide)
     if not shape:
         return None
@@ -509,11 +553,122 @@ def cv_count(guide):
     return len(cmds.ls(shape + '.cv[*]', flatten=True) or [])
 
 
+def _history_source(shape):
+    """Plug nguồn nối vào create của curve shape (curve có history), không có thì None."""
+    sources = cmds.listConnections(shape + '.create', source=True, destination=False,
+                                   plugs=True) or []
+    return sources[0] if sources else None
+
+
+def _read_tweaks(shape, count=None):
+    """{chỉ số CV: (x, y, z)} của các tweak khác 0 (phần chỉnh tay trên curve có history).
+
+    count: số CV của curve. Mảng controlPoints có thể còn phần tử ở chỉ số vượt quá số CV
+    (sau khi giảm số CV), Maya đọc chúng ra giá trị của CV cuối nên phải bỏ qua.
+    """
+    tweaks = {}
+    for index in cmds.getAttr(shape + '.controlPoints', multiIndices=True) or []:
+        if count is not None and index >= count:
+            continue
+        value = cmds.getAttr('{}.controlPoints[{}]'.format(shape, index))
+        if not value:
+            continue
+        value = tuple(value[0])
+        if any(abs(v) > 1e-9 for v in value):
+            tweaks[index] = value
+    return tweaks
+
+
+def _follow_source(transform, shape, plug):
+    """Dữ liệu chụp của Curve Generate: node, chỉ số Curve trong node, số CV, tweak.
+
+    Trả về None nếu plug không đến từ outCurves của node mtHairFollow có curveSamples
+    (plugin cũ chưa có attr này: cần mở scene mới để nạp plugin mới).
+    """
+    node, attr = plug.split('.', 1)
+    if cmds.nodeType(node) != FOLLOW_NODE or not attr.startswith('outCurves['):
+        return None
+    if not cmds.attributeQuery(FOLLOW_SAMPLES_ATTR, node=node, exists=True):
+        return None
+    try:
+        index = int(attr[len('outCurves['):].split(']')[0])
+    except ValueError:
+        return None
+    count = cv_count(transform)
+    return {'node': node, 'index': index, 'shape': shape,
+            'count': count, 'tweaks': _read_tweaks(shape, count),
+            'tweak_indices': cmds.getAttr(shape + '.controlPoints', multiIndices=True) or []}
+
+
+def _snapshot(transform):
+    """Dữ liệu gốc để rebuild transform, None nếu không rebuild được."""
+    shape = _curve_shape(transform)
+    if not shape:
+        return None
+    plug = _history_source(shape)
+    if plug:
+        return _follow_source(transform, shape, plug)
+    return curve_data(transform)
+
+
+def _resample_tweaks(tweaks, old_count, new_count):
+    """Tweak cho new_count CV, nội suy tuyến tính theo vị trí tương đối dọc curve.
+    Cùng số CV thì trả về đúng tweak cũ."""
+    if new_count == old_count:
+        return dict(tweaks)
+    result = {}
+    for j in range(new_count):
+        f = j * (old_count - 1) / float(new_count - 1)
+        i0 = min(int(f), old_count - 2)
+        t = f - i0
+        a = tweaks.get(i0, (0.0, 0.0, 0.0))
+        b = tweaks.get(i0 + 1, (0.0, 0.0, 0.0))
+        value = tuple(a[k] + (b[k] - a[k]) * t for k in range(3))
+        if any(abs(v) > 1e-9 for v in value):
+            result[j] = value
+    return result
+
+
+def _rebuild_follow(items, count):
+    """Đổi số CV các Curve Generate: ghi curveSamples của node (mỗi node một lần ghi),
+    rồi đặt lại tweak theo số CV mới. items: danh sách dict của _follow_source()."""
+    by_node = {}
+    for item in items:
+        by_node.setdefault(item['node'], []).append(item)
+    for node, node_items in by_node.items():
+        if not cmds.objExists(node):
+            continue
+        samples = list(cmds.getAttr(node + '.' + FOLLOW_SAMPLES_ATTR) or [])
+        size = max(item['index'] for item in node_items) + 1
+        if len(samples) < size:
+            samples.extend([0] * (size - len(samples)))
+        for item in node_items:
+            samples[item['index']] = count - 2
+        cmds.setAttr(node + '.' + FOLLOW_SAMPLES_ATTR, samples, type='Int32Array')
+    for item in items:
+        shape = item['shape']
+        if not item['tweaks'] or not cmds.objExists(shape):
+            continue
+        # Ép shape tính lại theo số CV mới trước khi ghi tweak: ghi vào chỉ số vượt quá
+        # số CV đang có thì Maya ghi nhầm sang CV cuối
+        cmds.getAttr(shape + '.spans')
+        tweaks = _resample_tweaks(item['tweaks'], item['count'], count)
+        current = cmds.getAttr(shape + '.controlPoints', multiIndices=True) or []
+        for index in sorted(set(current) | set(item['tweak_indices']), reverse=True):
+            if index >= count:
+                cmds.removeMultiInstance('{}.controlPoints[{}]'.format(shape, index), b=True)
+        for index in range(count):
+            value = tweaks.get(index, (0.0, 0.0, 0.0))
+            cmds.setAttr('{}.controlPoints[{}]'.format(shape, index), value[0], value[1],
+                         value[2], type='double3')
+
+
 def rebuild_guide(guide, count, source=None):
-    """Rebuild Guide về đúng count CV (degree 3), giữ nguyên gốc và ngọn.
+    """Rebuild curve (Guide hoặc Curve thường không có history) về đúng count CV
+    (degree 3), giữ nguyên gốc và ngọn.
 
     Luôn rebuild từ source (bản gốc chụp lúc bắt đầu kéo slider) nên kéo qua lại
-    không làm Guide méo dần, kéo về đúng số CV ban đầu thì Guide trở lại như cũ.
+    không làm curve méo dần, kéo về đúng số CV ban đầu thì curve trở lại như cũ.
     Shape được thay hình dạng tại chỗ (curve -replace) nên thẻ Guide, màu và độ
     dày vẫn giữ nguyên.
     """
@@ -525,7 +680,7 @@ def rebuild_guide(guide, count, source=None):
     if count == len(cvs):
         new_cvs, new_knots, new_degree = cvs, knots, degree
     else:
-        # Dựng curve tạm từ bản gốc rồi rebuild nó, không đụng vào Guide thật
+        # Dựng curve tạm từ bản gốc rồi rebuild nó, không đụng vào curve thật
         temp = cmds.curve(point=cvs, knot=knots, degree=degree)
         try:
             cmds.rebuildCurve(temp, constructionHistory=False, replaceOriginal=True,
@@ -543,7 +698,7 @@ def rebuild_guide(guide, count, source=None):
 
 
 def _restore_selection(selection, guides):
-    """Chọn lại như cũ; CV đã chọn có thể không còn sau khi đổi số CV thì chọn Guide."""
+    """Chọn lại như cũ; CV đã chọn có thể không còn sau khi đổi số CV thì chọn curve."""
     try:
         if selection:
             cmds.select(selection, replace=True)
@@ -558,17 +713,23 @@ def _restore_selection(selection, guides):
 
 
 def rebuild_guides(sources, count):
-    """Rebuild nhiều Guide từ dữ liệu gốc và giữ nguyên vùng chọn."""
+    """Rebuild nhiều curve từ dữ liệu gốc và giữ nguyên vùng chọn."""
+    count = max(MIN_CVS, int(count))
     selection = cmds.ls(selection=True, long=True) or []
-    # Guide đang ở chế độ Control Vertex: thay hình curve làm mất hilite và kiểu chọn
+    # Curve đang ở chế độ Control Vertex: thay hình curve làm mất hilite và kiểu chọn
     # Control Vertex, phải bật lại cả hai
     hilite = cmds.ls(hilite=True, long=True) or []
     hilite_types = guide_display.capture_hilite_types() if hilite else {}
     guide_display.pause(True)
     try:
+        follow = []
         for guide, data in (sources or {}).items():
-            if cmds.objExists(guide):
+            if isinstance(data, dict):
+                follow.append(data)
+            elif cmds.objExists(guide):
                 rebuild_guide(guide, count, data)
+        if follow:
+            _rebuild_follow(follow, count)
         _restore_selection(selection, list((sources or {}).keys()))
         guide_display.restore_hilite(hilite, hilite_types)
     finally:
@@ -580,17 +741,26 @@ def is_rebuilding():
 
 
 def _begin_rebuild():
-    """Chụp dữ liệu gốc của các Guide đang chọn, mở undo chunk. False nếu không chọn Guide nào."""
+    """Chụp dữ liệu gốc của các curve đang chọn, mở undo chunk. False nếu không có curve nào.
+
+    Curve có history khác (không phải Curve Generate) thì bỏ qua, số curve bỏ qua ghi vào
+    _rebuild['skipped'] để báo khi thả slider.
+    """
     if _rebuild['sources'] is not None:
         return True
     sources = {}
-    for guide in selected_guides():
-        data = curve_data(guide)
+    skipped = 0
+    for transform in selected_curves():
+        data = _snapshot(transform)
         if data:
-            sources[guide] = data
+            sources[transform] = data
+        else:
+            skipped += 1
+    _rebuild['skipped'] = skipped
     if not sources:
+        _warn_skipped()
         return False
-    # Guide đang ở chế độ Control Vertex: nhớ lại để undo/redo bật lại chế độ này
+    # Curve đang ở chế độ Control Vertex: nhớ lại để undo/redo bật lại chế độ này
     hilite = cmds.ls(hilite=True, long=True) or []
     guide_display.remember_rebuild_hilite(
         [g for g in sources if g in hilite],
@@ -600,9 +770,18 @@ def _begin_rebuild():
     return True
 
 
+def _warn_skipped():
+    skipped = _rebuild.get('skipped', 0)
+    _rebuild['skipped'] = 0
+    if skipped:
+        cmds.warning(u"Bỏ qua {} curve có history (không phải Curve Generate) hoặc khép kín: "
+                     u"Delete History rồi đổi CVs lại. Curve Generate từ scene cũ cần mở "
+                     u"lại scene để nạp plugin mới.".format(skipped))
+
+
 def rebuild_drag(value):
-    """Đang kéo slider Guide CVs: rebuild ngay các Guide đang chọn và hiện chấm ở mọi CV.
-    Không chọn Guide nào thì đổi số CV của Guide sẽ cắm mới."""
+    """Đang kéo slider CVs: rebuild ngay các curve đang chọn và hiện chấm ở mọi CV.
+    Không chọn curve nào thì đổi số CV của Guide cắm mới và Curve Generate."""
     if _begin_rebuild():
         rebuild_guides(_rebuild['sources'], value)
         guide_display.set_preview(_rebuild['sources'].keys())
@@ -622,4 +801,5 @@ def rebuild_change(value):
     finally:
         _rebuild['sources'] = None
         cmds.undoInfo(closeChunk=True)
+    _warn_skipped()
     guide_display.end_preview()

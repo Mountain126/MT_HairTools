@@ -13,6 +13,9 @@ dotSelColor theo mức ảnh hưởng (trọng số của rich selection). Chấ
 tính bằng pixel nên luôn to như nhau dù zoom xa hay gần, kéo CV tới đâu chấm
 theo tới đó.
 
+Curve thường (không phải Guide) cũng được vẽ chấm y như vậy nhưng dùng cỡ và màu riêng
+(curveDotSize, curveDotColor, curveDotSelColor), bật tắt riêng bằng curveDrawDots.
+
 Node còn vẽ vòng brush của công cụ Grab Guide. Vị trí vòng đổi liên tục theo con
 trỏ nên không ghi vào attr (sẽ vào undo và làm scene bị đánh dấu chưa lưu) mà đọc
 từ một module dùng chung đăng ký trong sys.modules (xem brush_state).
@@ -68,6 +71,10 @@ class GuideDotsNode(omui.MPxLocatorNode):
     aCvMode = None
     aPreview = None
     aDrawDots = None
+    aCurveDrawDots = None
+    aCurveDotSize = None
+    aCurveDotColor = None
+    aCurveDotSelColor = None
 
     def __init__(self):
         omui.MPxLocatorNode.__init__(self)
@@ -110,9 +117,30 @@ class GuideDotsNode(omui.MPxLocatorNode):
         GuideDotsNode.aDrawDots = numeric.create('drawDots', 'ddt', om.MFnNumericData.kBoolean, True)
         numeric.keyable = False
 
+        # Chấm CV của Curve thường: bật tắt, cỡ và màu riêng
+        numeric = om.MFnNumericAttribute()
+        GuideDotsNode.aCurveDrawDots = numeric.create('curveDrawDots', 'cdd',
+                                                      om.MFnNumericData.kBoolean, False)
+        numeric.keyable = False
+        numeric = om.MFnNumericAttribute()
+        GuideDotsNode.aCurveDotSize = numeric.create('curveDotSize', 'cds',
+                                                     om.MFnNumericData.kFloat, 8.0)
+        numeric.setMin(1.0)
+        numeric.keyable = False
+        numeric = om.MFnNumericAttribute()
+        GuideDotsNode.aCurveDotColor = numeric.createColor('curveDotColor', 'cdc')
+        numeric.default = (1.0, 0.85, 0.1)
+        numeric.keyable = False
+        numeric = om.MFnNumericAttribute()
+        GuideDotsNode.aCurveDotSelColor = numeric.createColor('curveDotSelColor', 'csc')
+        numeric.default = (0.0, 1.0, 0.2)
+        numeric.keyable = False
+
         for attr in (GuideDotsNode.aDotSize, GuideDotsNode.aDotColor,
                      GuideDotsNode.aDotSelColor, GuideDotsNode.aCvMode, GuideDotsNode.aPreview,
-                     GuideDotsNode.aDrawDots):
+                     GuideDotsNode.aDrawDots, GuideDotsNode.aCurveDrawDots,
+                     GuideDotsNode.aCurveDotSize, GuideDotsNode.aCurveDotColor,
+                     GuideDotsNode.aCurveDotSelColor):
             om.MPxNode.addAttribute(attr)
 
     def isBounded(self):
@@ -156,8 +184,18 @@ def _is_guide(shape_path):
         return False
 
 
-def _add_preview(shapes, preview):
-    """Thêm các Guide đang rebuild (preview: chuỗi đường dẫn cách nhau bằng dấu cách)."""
+def _kind(shape, want):
+    """Loại của curve shape ('guide' hoặc 'curve') nếu loại đó đang được vẽ, không thì None.
+
+    want: tập các loại đang vẽ chấm.
+    """
+    kind = 'guide' if _is_guide(shape) else 'curve'
+    return kind if kind in want else None
+
+
+def _add_preview(shapes, preview, want):
+    """Thêm các curve đang rebuild hoặc đang bị kéo (preview: chuỗi đường dẫn cách nhau
+    bằng dấu cách), luôn hiện chấm ở mọi CV."""
     for name in preview.split():
         try:
             sel = om.MSelectionList()
@@ -165,18 +203,21 @@ def _add_preview(shapes, preview):
             shape = _curve_shape_path(sel.getDagPath(0))
         except RuntimeError:
             continue
-        if shape is not None and _is_guide(shape):
-            # Dùng _entry để mục có đủ 3 phần như các mục khác (_collect_points đọc 3 phần)
-            _entry(shapes, shape)
+        if shape is None:
+            continue
+        kind = _kind(shape, want)
+        if kind:
+            _entry(shapes, shape, kind)
 
 
-def _entry(shapes, shape):
-    """Mục của một shape: [MDagPath, tập CV đang chọn, {CV: mức ảnh hưởng Soft Selection}]."""
-    return shapes.setdefault(shape.fullPathName(), [shape, set(), {}])
+def _entry(shapes, shape, kind='guide'):
+    """Mục của một shape: [MDagPath, tập CV đang chọn, {CV: mức ảnh hưởng Soft Selection},
+    loại ('guide' hoặc 'curve')]."""
+    return shapes.setdefault(shape.fullPathName(), [shape, set(), {}, kind])
 
 
-def _add_soft_weights(shapes):
-    """Ghi mức ảnh hưởng Soft Selection của các CV thuộc Guide (Soft Selection tắt thì bỏ qua)."""
+def _add_soft_weights(shapes, want):
+    """Ghi mức ảnh hưởng Soft Selection của các CV (Soft Selection tắt thì bỏ qua)."""
     try:
         rich = om.MGlobal.getRichSelection(False).getSelection()
     except RuntimeError:
@@ -193,60 +234,81 @@ def _add_soft_weights(shapes):
         if not fn.hasWeights:
             continue
         shape = _curve_shape_path(path)
-        if shape is None or not _is_guide(shape):
+        if shape is None:
             continue
-        weights = _entry(shapes, shape)[2]
+        kind = _kind(shape, want)
+        if not kind:
+            continue
+        weights = _entry(shapes, shape, kind)[2]
         for k, index in enumerate(fn.getElements()):
             influence = fn.weight(k).influence
             if influence > weights.get(index, 0.0):
                 weights[index] = influence
 
 
-def guide_cv_points(cv_mode, preview=''):
-    """Toạ độ CV của các Guide đang hiện CV, chia theo màu.
+def cv_points(cv_mode, preview='', guides=True, curves=False):
+    """Toạ độ CV của các curve đang hiện CV, chia theo loại rồi theo màu.
 
-    Trả về (CV chưa chọn, CV đang chọn, {mức 1..SOFT_LEVELS-1: CV trong vùng Soft Selection}).
-    cv_mode: đang chọn kiểu Control Vertex; khi đó Guide nằm trong hilite list
+    Trả về {'guide': bộ điểm, 'curve': bộ điểm}, mỗi bộ điểm là
+    (CV chưa chọn, CV đang chọn, {mức 1..SOFT_LEVELS-1: CV trong vùng Soft Selection}).
+    cv_mode: đang chọn kiểu Control Vertex; khi đó curve nằm trong hilite list
     (chuột phải chọn Control Vertex, F8) hoặc đang có CV được chọn thì hiện CV.
-    preview: các Guide đang rebuild, luôn hiện CV.
+    preview: các curve đang rebuild hoặc đang bị kéo, luôn hiện CV.
+    guides, curves: có vẽ chấm cho Guide, cho Curve thường không.
     """
+    want = set()
+    if guides:
+        want.add('guide')
+    if curves:
+        want.add('curve')
     shapes = {}
-    if preview:
-        _add_preview(shapes, preview)
-    if not cv_mode:
-        return _collect_points(shapes)
+    if want and preview:
+        _add_preview(shapes, preview, want)
+    if want and cv_mode:
+        selection = om.MGlobal.getActiveSelectionList()
+        for i in range(selection.length()):
+            try:
+                path, component = selection.getComponent(i)
+            except RuntimeError:
+                continue
+            if component.isNull() or component.apiType() != om.MFn.kCurveCVComponent:
+                continue
+            shape = _curve_shape_path(path)
+            if shape is None:
+                continue
+            kind = _kind(shape, want)
+            if kind:
+                _entry(shapes, shape, kind)[1].update(
+                    om.MFnSingleIndexedComponent(component).getElements())
 
-    selection = om.MGlobal.getActiveSelectionList()
-    for i in range(selection.length()):
-        try:
-            path, component = selection.getComponent(i)
-        except RuntimeError:
-            continue
-        if component.isNull() or component.apiType() != om.MFn.kCurveCVComponent:
-            continue
-        shape = _curve_shape_path(path)
-        if shape is None or not _is_guide(shape):
-            continue
-        _entry(shapes, shape)[1].update(om.MFnSingleIndexedComponent(component).getElements())
+        hilite = om.MGlobal.getHiliteList()
+        for i in range(hilite.length()):
+            try:
+                shape = _curve_shape_path(hilite.getDagPath(i))
+            except RuntimeError:
+                continue
+            if shape is None:
+                continue
+            kind = _kind(shape, want)
+            if kind:
+                _entry(shapes, shape, kind)
 
-    hilite = om.MGlobal.getHiliteList()
-    for i in range(hilite.length()):
-        try:
-            shape = _curve_shape_path(hilite.getDagPath(i))
-        except RuntimeError:
-            continue
-        if shape is not None and _is_guide(shape):
-            _entry(shapes, shape)
-
-    _add_soft_weights(shapes)
-    return _collect_points(shapes)
+        _add_soft_weights(shapes, want)
+    return {'guide': _collect_points(shapes, 'guide'), 'curve': _collect_points(shapes, 'curve')}
 
 
-def _collect_points(shapes):
+def guide_cv_points(cv_mode, preview=''):
+    """Toạ độ CV của các Guide đang hiện CV (xem cv_points)."""
+    return cv_points(cv_mode, preview)['guide']
+
+
+def _collect_points(shapes, kind):
     normal = om.MPointArray()
     selected = om.MPointArray()
     soft = {}
-    for shape, picked, weights in shapes.values():
+    for shape, picked, weights, entry_kind in shapes.values():
+        if entry_kind != kind:
+            continue
         try:
             positions = om.MFnNurbsCurve(shape).cvPositions(om.MSpace.kWorld)
         except RuntimeError:
@@ -279,6 +341,10 @@ def _plug_color(plug):
     return om.MColor((plug.child(0).asFloat(), plug.child(1).asFloat(), plug.child(2).asFloat()))
 
 
+def _empty_points():
+    return om.MPointArray(), om.MPointArray(), {}
+
+
 class GuideDotsData(om.MUserData):
     def __init__(self):
         # Từ Maya 2022 tham số deleteAfterUse bị bỏ dần, bản cũ thì bắt buộc phải có
@@ -286,12 +352,9 @@ class GuideDotsData(om.MUserData):
             om.MUserData.__init__(self, False)
         except TypeError:
             om.MUserData.__init__(self)
-        self.normal = om.MPointArray()
-        self.selected = om.MPointArray()
-        self.soft = {}
-        self.size = 10.0
-        self.color = om.MColor((1.0, 0.45, 0.0))
-        self.sel_color = om.MColor((0.0, 1.0, 0.2))
+        # Mỗi nhóm: (bộ điểm (chưa chọn, đang chọn, soft), cỡ chấm, màu, màu CV đang chọn).
+        # Vẽ nhóm Curve thường trước, nhóm Guide sau để chấm Guide nằm trên
+        self.groups = []
         # (x, y, bán kính, MColor) của vòng brush, None nếu không vẽ
         self.brush = None
 
@@ -335,17 +398,24 @@ class GuideDotsOverride(omr.MPxDrawOverride):
     def prepareForDraw(self, obj_path, camera_path, frame_context, old_data):
         data = old_data if isinstance(old_data, GuideDotsData) else GuideDotsData()
         node = obj_path.node()
-        data.size = om.MPlug(node, GuideDotsNode.aDotSize).asFloat()
-        data.color = _plug_color(om.MPlug(node, GuideDotsNode.aDotColor))
-        data.sel_color = _plug_color(om.MPlug(node, GuideDotsNode.aDotSelColor))
         # Đang chọn kiểu khác (Edit Point, Hull...) thì Maya không hiện CV nên chỉ
-        # vẽ chấm cho Guide đang rebuild
+        # vẽ chấm cho curve đang rebuild hoặc đang bị kéo
         cv_mode = om.MPlug(node, GuideDotsNode.aCvMode).asBool()
         preview = om.MPlug(node, GuideDotsNode.aPreview).asString()
-        if om.MPlug(node, GuideDotsNode.aDrawDots).asBool():
-            data.normal, data.selected, data.soft = guide_cv_points(cv_mode, preview)
+        guides = om.MPlug(node, GuideDotsNode.aDrawDots).asBool()
+        curves = om.MPlug(node, GuideDotsNode.aCurveDrawDots).asBool()
+        if guides or curves:
+            points = cv_points(cv_mode, preview, guides, curves)
         else:
-            data.normal, data.selected, data.soft = om.MPointArray(), om.MPointArray(), {}
+            points = {'guide': _empty_points(), 'curve': _empty_points()}
+        data.groups = [
+            (points['curve'], om.MPlug(node, GuideDotsNode.aCurveDotSize).asFloat(),
+             _plug_color(om.MPlug(node, GuideDotsNode.aCurveDotColor)),
+             _plug_color(om.MPlug(node, GuideDotsNode.aCurveDotSelColor))),
+            (points['guide'], om.MPlug(node, GuideDotsNode.aDotSize).asFloat(),
+             _plug_color(om.MPlug(node, GuideDotsNode.aDotColor)),
+             _plug_color(om.MPlug(node, GuideDotsNode.aDotSelColor))),
+        ]
         data.brush = _brush_for_camera(camera_path)
         return data
 
@@ -354,7 +424,8 @@ class GuideDotsOverride(omr.MPxDrawOverride):
             return
         if data.brush is not None:
             self._draw_brush(draw_manager, data.brush)
-        if len(data.normal) == 0 and len(data.selected) == 0 and not data.soft:
+        groups = [g for g in data.groups if len(g[0][0]) or len(g[0][1]) or g[0][2]]
+        if not groups:
             return
         # Không cho click chọn trúng chấm (bản Maya cũ không có tham số này)
         try:
@@ -365,17 +436,17 @@ class GuideDotsOverride(omr.MPxDrawOverride):
         xray = hasattr(draw_manager, 'beginDrawInXray')
         if xray:
             draw_manager.beginDrawInXray()
-        draw_manager.setPointSize(data.size)
-        # Vẽ từ CV chưa chọn tới CV đang chọn để chấm có ảnh hưởng mạnh nằm đè lên trên
-        groups = [(data.normal, data.color)]
-        for level in sorted(data.soft):
-            groups.append((data.soft[level],
-                           _blend(data.color, data.sel_color, float(level) / SOFT_LEVELS)))
-        groups.append((data.selected, data.sel_color))
-        for points, color in groups:
-            if len(points):
-                draw_manager.setColor(color)
-                draw_manager.points(points, False)
+        for (normal, selected, soft), size, color, sel_color in groups:
+            draw_manager.setPointSize(size)
+            # Vẽ từ CV chưa chọn tới CV đang chọn để chấm có ảnh hưởng mạnh nằm đè lên trên
+            layers = [(normal, color)]
+            for level in sorted(soft):
+                layers.append((soft[level], _blend(color, sel_color, float(level) / SOFT_LEVELS)))
+            layers.append((selected, sel_color))
+            for points, layer_color in layers:
+                if len(points):
+                    draw_manager.setColor(layer_color)
+                    draw_manager.points(points, False)
         if xray:
             draw_manager.endDrawInXray()
         draw_manager.endDrawable()

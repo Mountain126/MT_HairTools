@@ -10,11 +10,15 @@
   locator ẩn đọc vùng chọn và hilite list mỗi lần viewport vẽ lại, nên kéo CV tới
   đâu chấm theo tới đó, cỡ chấm tính bằng pixel. Node phụ ẩn trong Outliner,
   không lưu vào file, không vào undo và không làm scene bị đánh dấu là chưa lưu.
-- Chế độ Guide (thiết lập "editGuides"): tắt đi thì mọi Guide chuyển sang kiểu
-  hiển thị Reference (đường màu xám), viewport không click hay quét chọn được,
-  Guide đang chọn hoặc đang ở chế độ Control Vertex bị bỏ ra, để khỏi chọn nhầm.
+- Chế độ Guide (thiết lập "editGuides"): tắt đi thì mọi Guide bị ẩn khỏi viewport
+  (Drawing Override, overrideVisibility = 0), chỉ còn thấy Curve thường. Guide đang
+  chọn hoặc đang ở chế độ Control Vertex bị bỏ ra, để khỏi chọn nhầm. Guide ẩn vẫn
+  điều khiển Curve Generate như bình thường.
 - Khi kéo slider Guide CVs, các Guide đang rebuild hiện chấm ở mọi CV (kể cả ở chế
   độ Object) để thấy ngay số CV, thả slider ra thì chấm tắt ngay.
+- Curve thường (không phải Guide) có phần hiển thị riêng y như Guide: màu "curveColor",
+  độ dày "curveWidth" (bật tắt bằng "curveStyle"), chấm CV "curveDotSize",
+  "curveDotColor", "curveDotSelColor" (bật tắt bằng "curveShowDots").
 """
 from __future__ import unicode_literals
 
@@ -43,12 +47,30 @@ DEFAULTS = {
     'dotSelColor': (0.0, 1.0, 0.2), # Màu chấm CV đang chọn
     'grabRadius': 80.0,     # Bán kính brush của Grab Guide, tính bằng pixel
     'grabSelectRadius': 30.0,  # Bán kính brush khi giữ Ctrl / Ctrl + Shift để quét chọn Guide (pixel)
-    'guideCVs': 5,          # Số CV của Guide cắm mới bằng Create Guide
+    'guideCVs': 5,          # Ô CVs: số CV của Guide cắm mới và của Curve Generate
     'grabKeepLength': 1,    # Grab Guide giữ nguyên độ dài từng đoạn của Guide
     'grabCollide': 1,       # Grab Guide đẩy CV bị kéo chìm vào Proxy ra ngoài bề mặt
     'genCount': 200,        # Số Curve sinh ra mỗi lần bấm Generate Curves
-    'genCVs': 6,            # Số CV của mỗi Curve sinh ra
     'genLengthRandom': 10.0,  # Độ dài Curve sinh ra thay đổi ngẫu nhiên +- bao nhiêu phần trăm
+    # Sóng, xoắn, clump của Curve Generate (attr trên node mtHairFollow). Các giá trị số
+    # không lưu lại: Generate luôn ra Curve thẳng theo Guide, cần thì kéo ô sau.
+    'styleWaveAmp': 0.0,      # Biên độ sóng (đơn vị scene), 0 là tắt
+    'styleWaveCount': 0.0,    # Số sóng trên cả Curve
+    'styleCurlRadius': 0.0,   # Bán kính xoắn lò xo (đơn vị scene), 0 là tắt
+    'styleCurlTurns': 0.0,    # Số vòng xoắn trên cả Curve
+    'styleRandom': 0.0,       # Mỗi Curve lệch pha, biên độ, tần số bao nhiêu phần trăm
+    'styleRootFade': 0.0,     # Đoạn gốc (phần trăm độ dài) sóng tăng dần từ 0
+    'styleKeepLength': 1,     # Co trục để sợi giữ độ dài thật khi có sóng, xoắn (có lưu)
+    'styleClump': 0.0,        # Mức chụm thành lọn (phần trăm), 0 là tắt
+    'styleClumpCount': 1,     # Số lọn mỗi Guide
+    # Hiển thị Curve thường (không phải Guide)
+    'curveStyle': 1,        # Áp màu và độ dày cho mọi Curve thường trong scene
+    'curveColor': (0.25, 0.6, 1.0),  # Màu đường Curve thường
+    'curveWidth': 1.0,      # Độ dày đường Curve thường
+    'curveShowDots': 1,     # Hiện chấm CV to khi Curve thường ở chế độ Control Vertex
+    'curveDotSize': 8.0,    # Cỡ chấm CV của Curve thường (pixel)
+    'curveDotColor': (1.0, 0.85, 0.1),    # Màu chấm CV chưa chọn của Curve thường
+    'curveDotSelColor': (0.0, 1.0, 0.2),  # Màu chấm CV đang chọn của Curve thường
 }
 
 # Module dùng chung với plugin để truyền vị trí vòng brush (trùng BRUSH_STATE_KEY của plugin)
@@ -253,8 +275,10 @@ def style_guide_shape(shape):
         _set_if_settable(shape + '.overrideColorRGB', color[0], color[1], color[2])
     if cmds.attributeQuery('lineWidth', node=shape, exists=True):
         _set_if_settable(shape + '.lineWidth', get_setting('width'))
-    # Tắt chế độ Guide: kiểu Reference (2) để viewport không chọn được, bật thì Normal (0)
-    _set_if_settable(shape + '.overrideDisplayType', 0 if editing_guides() else 2)
+    # Tắt chế độ Guide: ẩn hẳn Guide (overrideVisibility = 0), chỉ còn thấy Curve thường.
+    # Kiểu hiển thị luôn để Normal (0), trả lại cả Guide của bản cũ đang để Reference (2).
+    _set_if_settable(shape + '.overrideDisplayType', 0)
+    _set_if_settable(shape + '.overrideVisibility', 1 if editing_guides() else 0)
 
 
 def editing_guides():
@@ -269,6 +293,11 @@ def _guide_nodes():
     if guides:
         nodes.update(cmds.listRelatives(guides, shapes=True, fullPath=True) or [])
     return nodes
+
+
+def guide_nodes():
+    """Tập tên đầy đủ của mọi transform Guide và shape của chúng."""
+    return _guide_nodes()
 
 
 def _drop_guides_from_selection():
@@ -394,11 +423,10 @@ def _on_curve_added(node, *_args):
 
 
 def _lock_new_curves():
+    """Curve mới tạo: áp kiểu hiển thị Curve thường, khoá nếu đang bật chế độ Guide."""
     _display['lock_scheduled'] = False
     handles = _display['new_curves']
     _display['new_curves'] = []
-    if not editing_guides():
-        return
     shapes = []
     for handle in handles:
         if handle.isValid() and handle.isAlive():
@@ -407,8 +435,146 @@ def _lock_new_curves():
             except RuntimeError:
                 pass
     shapes = [s for s in shapes if s and cmds.objExists(s)]
-    if shapes:
+    if not shapes:
+        return
+    # Ctrl+D một Guide giữ thẻ Guide nhưng Maya không chép lineWidth: áp lại kiểu Guide
+    guides = _guide_nodes()
+    guide_shapes = [s for s in shapes if s in guides]
+    if guide_shapes:
+        _restyle_guide_shapes(guide_shapes)
+    apply_curve_style(shapes)
+    if editing_guides():
         apply_curve_lock(shapes)
+
+
+@_no_undo
+def _restyle_guide_shapes(shapes):
+    for shape in shapes:
+        style_guide_shape(shape)
+
+
+# ---------------------------------------------------------------------------
+# Hiển thị Curve thường: màu và độ dày đường
+# ---------------------------------------------------------------------------
+
+def plain_curve_shapes(shapes=None):
+    """Shape nurbsCurve không phải Guide (bỏ shape intermediate), shapes: chỉ xét các shape này."""
+    return _plain_curve_shapes(shapes)
+
+
+def plain_curve_transform(node):
+    """Transform (long name) nếu node là Curve thường hoặc shape của nó (mọi shape curve
+    của transform đều không phải Guide), không thì None."""
+    if not node or not cmds.objExists(node):
+        return None
+    if cmds.objectType(node, isAType='shape'):
+        if not cmds.objectType(node, isType='nurbsCurve'):
+            return None
+        parents = cmds.listRelatives(node, parent=True, fullPath=True) or []
+        if not parents:
+            return None
+        node = parents[0]
+    if cmds.objectType(node) != 'transform' or guide_transform(node):
+        return None
+    shapes = cmds.listRelatives(node, shapes=True, type='nurbsCurve', fullPath=True,
+                                noIntermediate=True) or []
+    if not shapes:
+        return None
+    return cmds.ls(node, long=True)[0]
+
+
+def _plug(fn, name):
+    try:
+        return fn.findPlug(name, False)
+    except RuntimeError:
+        return None
+
+
+def _set_plug(plug, value):
+    """Ghi giá trị vào plug nếu ghi được (không bị khoá, không bị nối, ví dụ display layer)."""
+    if plug is None or plug.isLocked:
+        return
+    # isDestination có ở API 2.0 bản mới, bản cũ dùng isConnected (chặt hơn một chút)
+    connected = getattr(plug, 'isDestination', None)
+    if connected is None:
+        connected = plug.isConnected
+    if connected:
+        return
+    try:
+        if isinstance(value, bool):
+            plug.setBool(value)
+        else:
+            plug.setFloat(value)
+    except RuntimeError:
+        pass
+
+
+def _style_plain(shapes, on):
+    """Áp (on=True) hoặc bỏ (on=False) màu và độ dày của Curve thường.
+
+    Dùng API để nhanh khi có hàng nghìn Curve; không vào undo như phần hiển thị Guide.
+    Bỏ thì về như mặc định của Maya (không còn màu riêng, độ dày theo Preferences), các ô
+    override khác đều mặc định thì tắt luôn overrideEnabled.
+    """
+    if not shapes:
+        return
+    sel = om2.MSelectionList()
+    for shape in shapes:
+        try:
+            sel.add(shape)
+        except RuntimeError:
+            pass
+    color = get_setting('curveColor')
+    width = float(get_setting('curveWidth'))
+    for i in range(sel.length()):
+        try:
+            fn = om2.MFnDependencyNode(sel.getDependNode(i))
+        except RuntimeError:
+            continue
+        rgb = _plug(fn, 'overrideColorRGB')
+        if on:
+            _set_plug(_plug(fn, 'overrideEnabled'), True)
+            if rgb is not None:
+                _set_plug(_plug(fn, 'overrideRGBColors'), True)
+                for k in range(3):
+                    _set_plug(rgb.child(k), float(color[k]))
+            _set_plug(_plug(fn, 'lineWidth'), width)
+        else:
+            if rgb is not None:
+                _set_plug(_plug(fn, 'overrideRGBColors'), False)
+            _set_plug(_plug(fn, 'lineWidth'), -1.0)
+            enabled = _plug(fn, 'overrideEnabled')
+            if enabled is None or not enabled.asBool():
+                continue
+            defaults = True
+            for attr, value in _OVERRIDE_DEFAULTS:
+                plug = _plug(fn, attr)
+                if plug is not None and plug.asInt() != value:
+                    defaults = False
+                    break
+            if defaults:
+                _set_plug(enabled, False)
+
+
+def apply_curve_style(shapes=None):
+    """Áp hoặc bỏ kiểu hiển thị Curve thường theo thiết lập "curveStyle".
+    shapes: chỉ các shape này, bỏ trống thì mọi Curve thường trong scene."""
+    _style_plain(_plain_curve_shapes(shapes), bool(get_setting('curveStyle')))
+
+
+def set_curve_style(state):
+    set_setting('curveStyle', int(bool(state)))
+    apply_curve_style()
+
+
+def change_curve_color(color):
+    set_setting('curveColor', color)
+    apply_curve_style()
+
+
+def change_curve_width(value):
+    set_setting('curveWidth', value)
+    apply_curve_style()
 
 
 @_no_undo
@@ -510,6 +676,12 @@ def _style_node(shape):
     for key in ('dotColor', 'dotSelColor'):
         color = get_setting(key)
         cmds.setAttr(shape + '.' + key, color[0], color[1], color[2])
+    # Chấm CV của Curve thường (plugin bản cũ chưa có các attr này thì bỏ qua)
+    if cmds.attributeQuery('curveDotSize', node=shape, exists=True):
+        cmds.setAttr(shape + '.curveDotSize', float(get_setting('curveDotSize')))
+        for key in ('curveDotColor', 'curveDotSelColor'):
+            color = get_setting(key)
+            cmds.setAttr(shape + '.' + key, color[0], color[1], color[2])
 
 
 def _cv_mode():
@@ -600,15 +772,17 @@ def update(*_args):
             _drop_plain_curves_from_selection()
 
         show_dots = bool(get_setting('showDots'))
-        if show_dots or _display['brush_tool']:
+        curve_dots = bool(get_setting('curveShowDots'))
+        if show_dots or curve_dots or _display['brush_tool']:
             shape = _ensure_node()
             if shape:
                 cv_mode = _cv_mode()
                 if cmds.getAttr(shape + '.cvMode') != cv_mode:
                     cmds.setAttr(shape + '.cvMode', cv_mode)
-                if (cmds.attributeQuery('drawDots', node=shape, exists=True)
-                        and cmds.getAttr(shape + '.drawDots') != show_dots):
-                    cmds.setAttr(shape + '.drawDots', show_dots)
+                for attr, value in (('drawDots', show_dots), ('curveDrawDots', curve_dots)):
+                    if (cmds.attributeQuery(attr, node=shape, exists=True)
+                            and cmds.getAttr(shape + '.' + attr) != value):
+                        cmds.setAttr(shape + '.' + attr, value)
         elif _dot_node():
             _delete_nodes()
     except Exception as error:
@@ -762,6 +936,21 @@ def set_show_dots(state):
     update()
 
 
+def set_curve_show_dots(state):
+    """Bật/tắt chấm CV của Curve thường."""
+    set_setting('curveShowDots', int(bool(state)))
+    update()
+
+
+@_display_only
+def change_curve_dot_setting(key, value):
+    """key: 'curveDotSize', 'curveDotColor' hoặc 'curveDotSelColor'."""
+    set_setting(key, value)
+    shape = _dot_node()
+    if shape:
+        _style_node(shape)
+
+
 # ---------------------------------------------------------------------------
 # Vòng brush của Grab Guide
 # ---------------------------------------------------------------------------
@@ -873,6 +1062,7 @@ def _after_open(*_args):
     _restyle_all_guides()
     # Curve mở từ file đã được tính ở đây, bỏ danh sách curve mới của lúc nạp file
     _display['new_curves'] = []
+    apply_curve_style()
     apply_curve_lock()
 
 
@@ -931,5 +1121,6 @@ def start():
     ]
     _display['new_curves'] = []
     _display['lock_scheduled'] = False
+    apply_curve_style()
     apply_curve_lock()
     update()

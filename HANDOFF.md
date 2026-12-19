@@ -1,15 +1,19 @@
 # HANDOFF - MT_HairTools
 
-Cập nhật: 2026-12-18
+Cập nhật: 2026-12-19
 
 ## Mục tiêu
 
-Nâng cấp mục "3. Guides & Generation" của MT_HairTools. Thứ tự:
+Nâng cấp phần Guide và Generate của MT_HairTools (Maya 2023, hair card). Thứ tự:
 
-1. Tạo guide dễ hơn: nút "Create Guide" click cắm guide lên bề mặt Proxy (giống Add Guide của XGen). **Đã chạy được trong Maya (người dùng xác nhận).**
-2. Hiển thị và chỉnh guide: rebuild số CV, màu và độ dày đường guide, chấm CV to, soft selection, nút bật tắt chế độ Guide. **Đã viết xong và thử trên Maya có giao diện, chờ người dùng thử lại bản mới nhất.**
-3. Generate Curves theo Density Mask tô bằng bút (giống XGen). **Đã viết xong, thử bằng mayapy và Maya có giao diện (gọi thẳng hàm), chờ người dùng thử bằng chuột thật.**
-4. Sau đó tạo card. Bản cũ có sẵn `hair_guide_cards.py`, `hairCardCurve.py` và 2 file UI trong `backup_before_restart_20261217_220151/`. Chưa chốt dùng làm nền hay viết lại, phải hỏi người dùng.
+1. Create Guide: click cắm Guide lên bề mặt Proxy (giống Add Guide của XGen). **Người dùng đã xác nhận chạy được.**
+2. Hiển thị và chỉnh Guide: rebuild số CV, màu và độ dày, chấm CV to, soft selection, Guide Mode, Grab. **Đã thử trên Maya có giao diện; Grab người dùng đã kéo được bằng chuột thật.**
+3. Generate Curves theo Density Mask, Curve bám Guide theo thời gian thực, Rebind, Grab và ô CVs dùng cho mọi curve, Duplicate giữ thuộc tính, mục Display riêng. **Đã viết, thử bằng script trên mayapy và Maya có giao diện, chờ người dùng thử bằng chuột thật. Đã commit.**
+3b. Wave & Curl (lượn sóng, xoắn lò xo) cho Curve Generate, vẫn bám Guide (người dùng duyệt 2026-12-19: thông số chung mỗi lần Generate, tự tăng số CV, co trục giữ độ dài). **Đã viết, thử bằng mayapy và Maya có giao diện, chờ người dùng thử. Đã commit.**
+3c. Mục 5: bỏ nút Random Flip UV; Align To Guides chỉ uốn hướng chính, giữ sóng, xoắn của Curve. **Đã viết, thử bằng mayapy, chờ người dùng thử. Đã commit.**
+3d. Ô Wave & Curl chỉ tác động Curve Generate đang chọn, không chọn thì mọi Curve Generate trong scene (người dùng yêu cầu 2026-12-19). Plugin `MT_HairFollow` 1.3 thêm thông số riêng từng Curve. **Đã viết, thử bằng mayapy, chờ người dùng thử. Đã commit.**
+3e. Mọi ô sóng, xoắn mặc định 0, Generate luôn ra Curve thẳng; thêm Clump (chụm thành lọn theo Guide chính, mức chụm, số lọn; người dùng đã bỏ Clump Random) (người dùng yêu cầu 2026-12-19). Plugin 1.4. **Đã viết, thử bằng mayapy và mở cửa sổ trên Maya có giao diện, chờ người dùng thử. Đã commit.**
+4. **Đang làm tiếp:** tạo card. Bản cũ có `hair_guide_cards.py`, `hairCardCurve.py` và 2 file UI trong `backup_before_restart_20261217_220151/`. Chưa chốt dùng làm nền hay viết lại, phải hỏi người dùng.
 
 ## Quyết định đã chốt
 
@@ -18,162 +22,184 @@ Nâng cấp mục "3. Guides & Generation" của MT_HairTools. Thứ tự:
 - Claude tự viết và sửa code. Chỉ viết mô tả gửi Copilot khi người dùng bảo rõ.
 - Cài đặt qua `launcher.py`: nút shelf và hotkey chỉ gọi `import MT_HairTools.launcher` rồi `MT_HairTools.launcher.run('<module>', '<hàm>')`, không có đường dẫn. Tên `MT_HairTools` ghi cố định vì zip GitHub giải nén ra `MT_HairTools-main`.
 - Guide: transform có attr `isHairFlowGuide = True`. Guide mới gom vào group `MT_HairGuides_GRP`, tên `hairGuide#`, degree 3, tối thiểu 4 CV.
-- Thiết lập người dùng lưu bằng optionVar tiền tố `MT_HairGuide_`: `editGuides`, `width`, `guideColor`, `showDots`, `dotSize`, `dotColor`, `dotSelColor`.
+- Thiết lập người dùng lưu bằng optionVar tiền tố `MT_HairGuide_` (khoá và mặc định ở `guide_display.DEFAULTS`).
+- cv[0] của mọi curve (Guide lẫn Curve thường) là gốc, nằm trên Proxy.
+- "Curve thường" = mọi curve không phải Guide (Curve Generate, Curve vẽ tay).
 
-### Nút và UI phần 3
+### Bố cục cửa sổ (`SourceCode/UI/MT_HairTools.py`, file CRLF)
 
-- Hàng nút: "Create Guide" (chuột phải: "Set Selected Curves as Guides") và **"Guide Mode: ON/OFF"** thay cho nút Clear Guides cũ (chuột phải: "Clear Guides").
-- Create Guide: click cắm guide mọc theo pháp tuyến, kéo để trượt trên bề mặt, click gốc guide có sẵn rồi kéo để dời, Ctrl+Click xoá, Q thoát. Mỗi click một bước undo.
-- **Bỏ slider Guide Length.** Độ dài guide mới = độ dài guide có sẵn gần nhất; chưa có guide thì 15% đường chéo bounding box của Proxy.
-- Các ô: Guide CVs, Guide Color (mặc định đỏ), Guide Width (mặc định 3), ô tick "Hiện chấm CV to khi chỉnh CV của Guide", CV Dot Size (mặc định 10), CV Color (mặc định cam 1.0, 0.45, 0.0), Selected CV (mặc định xanh lá 0.0, 1.0, 0.2). Tắt ô tick thì làm mờ 3 ô chấm.
-- **Không có dòng ghi chú dưới hàng nút** (người dùng yêu cầu 2026-12-18): hướng dẫn nằm trong tooltip của nút và bảng Tool Settings. Dòng ghi chú dài từng kéo cửa sổ rộng ra 578 và Maya nhớ lại qua `windowPrefs`, nên `show_ui` đưa chiều rộng đã nhớ về `winWidth` (380) mỗi lần mở, giữ chiều cao và vị trí. Đã đo: cửa sổ mở rộng 388 (vừa đủ nội dung), phần 3 cần 370.
-
-### Grab Guide (người dùng yêu cầu 2026-12-18)
-
-- Nút "Grab Guide" (xanh dương) nằm giữa Create Guide và Guide Mode, hàng 3 nút rộng 109. Code ở `SourceCode/Logic/guide_grab.py`, context `MT_GrabGuideCtx`.
-- Brush giống Grab của Sculpt: kéo chuột trái thì CV trong vòng brush (pixel màn hình) dời theo, falloff smoothstep ngược; cv[0] luôn đứng yên. Mặt phẳng kéo vuông góc hướng nhìn, đi qua CV chịu ảnh hưởng mạnh nhất. Mỗi lần kéo là 1 bước undo (`MT_GrabGuide`).
-- Phạm vi tính theo màn hình (vòng tròn pixel, không xét độ sâu), tác động mọi Guide đang hiện (không chỉ Guide đang chọn). Đã giải thích cho người dùng, có thể thêm lựa chọn Screen/World (hình cầu 3D) nếu người dùng muốn, chưa chốt.
-- Mức ảnh hưởng của CV = lớn nhất giữa: (a) CV nằm trong vòng; (b) qua đường curve: lấy mẫu `SAMPLES_PER_SPAN = 10` điểm mỗi span, điểm mẫu trong vòng truyền ảnh hưởng về các CV theo hàm cơ sở B-spline (Cox-de Boor, knot Maya thêm 1 knot mỗi đầu), chuẩn hoá theo hàm lớn nhất. Mặt phẳng kéo đi qua điểm trên curve gần tâm brush nhất.
-- Lọc che khuất: bắn tia từ camera tới từng điểm (CV hoặc điểm mẫu), Proxy chắn trước (sai số 0.5% đường chéo bbox) thì bỏ điểm đó. Thay cho cách cũ lọc theo pháp tuyến Proxy tại gốc: người dùng báo nhiều Guide nhìn thấy mà không kéo được, do (1) brush nằm trên đoạn curve giữa hai CV cách xa, (2) Guide ở vùng viền (đỉnh đầu khi camera thấp) có gốc hơi quay lưng. Đã tái hiện cả hai rồi sửa.
-- Ô tick "Giữ độ dài Guide" (`grabKeepLength`, mặc định bật): kéo từng đoạn về độ dài cũ từ gốc ra ngọn. "Không đâm vào Proxy" (`grabCollide`, mặc định bật): CV nằm trong Proxy (theo pháp tuyến điểm gần nhất) được đẩy ra ngoài cách mặt 0.2% đường chéo bounding box.
-- Slider "Grab Radius" (`grabRadius`, mặc định 80 pixel). **Giữ B + kéo chuột trái sang ngang** để đổi cỡ như bút Sculpt của Maya (người dùng yêu cầu); (chuột giữa không còn đổi cỡ, giờ dùng để dời Guide); tâm vòng đứng yên, thả ra thì lưu và cập nhật slider. Khi đổi cỡ phải vẽ lại ngay bằng `M3dView.refresh(False, True)` (`show_brush(..., force=True)`): chỉ `scheduleRefresh` thì trong lúc giữ chuột Maya không vẽ, vòng chỉ đổi khi thả (người dùng báo lỗi này). Trong lúc kéo hiện số bán kính (pixel) phía trên vòng (`label`, plugin vẽ bằng `text2d`), thả ra thì tắt số.
-- Phím B: `draggerContext` không biết phím đang giữ nên dùng Qt event filter gắn vào `QApplication` khi vào tool (`_ResizeKeyFilter`, gỡ khi thoát). Nhận `ShortcutOverride` và `KeyPress` của B để hotkey B của Maya (`artisanModifyUpperRadius_press`) không chạy; bỏ qua khi có Ctrl/Shift/Alt hoặc đang gõ trong QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox; `ApplicationDeactivate` thì coi như đã nhả B.
-- Vòng brush do plugin vẽ (`circle2d`). Vị trí vòng không ghi vào attr mà để trong module dùng chung `sys.modules['MT_GuideDots_state']`, nên không vào undo, không làm scene modified. Khi chưa bấm chuột, vòng đi theo con trỏ nhờ Qt event filter gắn vào widget của mọi modelPanel (`M3dView.widget()`), đổi toạ độ Qt sang pixel viewport bằng `devicePixelRatioF` và `portHeight`.
-- Ở Grab Guide thì node chấm luôn tồn tại dù tắt "Hiện chấm CV"; khi đó attr `drawDots` = False để chỉ vẽ vòng brush. Trong lúc kéo, các Guide đang bị kéo hiện chấm ở mọi CV (`set_preview`).
-- Grab Guide tự bật Guide Mode ON; tắt Guide Mode thì thoát Grab Guide.
-- **Shift + kéo chuột trái: relax CV** (người dùng yêu cầu 2026-12-18, thay cho ý ban đầu "kéo dài CV": kéo dài thì đã có sẵn bằng cách tắt "Giữ độ dài Guide", relax để dàn lại CV bị giãn lệch). Mỗi lần chuột di chuyển: lấy lại các Guide trong vòng brush (cùng cách tính mức ảnh hưởng và lọc che khuất như Grab), mỗi CV đi `RELAX_STRENGTH = 0.3` x mức ảnh hưởng tới vị trí cách đều trên đường gấp khúc nối các CV (`_relax_targets`), nên giữ dáng; gốc và ngọn đứng yên. Bật "Giữ độ dài" thì co giãn đều các đoạn về độ dài đường gấp khúc trước bước đó (`_restore_length`); "Không đâm vào Proxy" vẫn áp. Cả lần kéo là 1 bước undo `MT_RelaxGuide`, Guide đã relax hiện chấm mọi CV trong lúc kéo.
-- **Phạm vi brush** (người dùng yêu cầu 2026-12-18): không chọn Guide nào thì như cũ (mọi Guide đang hiện); đang chọn Guide (`guide_tool.selected_guides()`: transform, shape, CV, group chứa Guide, Guide trong hilite list) thì Grab và Relax chỉ tác động các Guide đó (`_brush_scope`, tham số `only` của `_collect_strands`).
-- **Ctrl + kéo: bỏ chọn** Guide brush quét qua; **Ctrl + Shift + kéo: chọn thêm**, không thoát tool. Cả lần quét 1 bước undo `MT_GuideSelect`. Quét chọn tính cả khi chỉ chạm gốc (`touch_root=True`). Bỏ chọn: bỏ transform, shape, CV khỏi vùng chọn và unhilite; group chứa Guide đang chọn thì đổi thành chọn từng Guide còn lại. Chọn thêm: nếu đang có Guide ở chế độ Control Vertex thì `hilite` Guide mới, không thì `select -add`.
-- **Bút quét chọn có cỡ riêng** (người dùng yêu cầu 2026-12-18): slider "Select Radius" (`mt_grab_select_radius`, optionVar `grabSelectRadius`, mặc định 30 pixel) ngay dưới Grab Radius. Rê chuột hoặc nhấn Ctrl thì vòng đổi sang cỡ này, nhả Ctrl về cỡ Grab. Đổi cỡ: giữ Ctrl (hoặc Ctrl + Shift) + B rồi kéo chuột trái; không giữ Ctrl thì đổi cỡ Grab như cũ. Phím B giờ được nhận cả khi giữ Ctrl, Shift (chỉ bỏ qua khi có Alt); việc đổi cỡ nào xét bằng `getModifiers` lúc bấm chuột. Code: `get_radius(select)`, `set_radius(value, select)`, `RADIUS_SETTINGS`, `_begin_resize(..., action)`, `set_brush_color(..., radius=)`, `hair_tools_logic.change_grab_select_radius`.
-- Phím lúc bấm chuột đọc bằng `cmds.getModifiers()` (Shift = 1, Ctrl = 4) và `_action(shift, ctrl)`: grab, relax, deselect, select. `_press(..., action)`.
-- Màu vòng brush: vàng kéo, xanh lơ relax (`RELAX_BRUSH_COLOR`), đỏ bỏ chọn (`DESELECT_BRUSH_COLOR`), xanh lá chọn thêm (`SELECT_BRUSH_COLOR`). Lúc rê chuột theo `event.modifiers()`; lúc nhấn/nhả Shift hoặc Ctrl thì trạng thái của chính phím đó lấy theo loại sự kiện (Qt đảo cờ của phím đó trong `modifiers()`). `guide_display.show_brush(..., color=)`, `set_brush_color`.
-- **Kéo chuột giữa: dời Guide trên bề mặt Proxy** (người dùng yêu cầu 2026-12-18, thay cho chuột giữa đổi cỡ). Lúc bấm lấy các Guide chạm vòng brush Grab (`touch_root=True`, trong phạm vi đang chọn, lọc che khuất), chụp vector từ gốc tới từng CV và pháp tuyến Proxy tại gốc. Mỗi lần kéo: điểm trên Proxy dưới con trỏ (`_surface_point`: tia trúng Proxy, hụt thì điểm gần nhất với chỗ tia cắt mặt phẳng nhìn qua điểm trước đó), dời gốc thêm đúng bước đó rồi đưa về điểm gần nhất trên Proxy (đi từng bước nên bám được mặt cong), dáng xoay `MQuaternion(pháp tuyến lúc bấm, pháp tuyến mới)` như Create Guide; "Không đâm vào Proxy" áp cho các CV sau gốc; pivot về gốc. Vòng cam `MOVE_BRUSH_COLOR`, 1 bước undo `MT_MoveGuide`. Code: `_begin_move`, `_drag_move`, `_move_strand`.
-
-### Icon trên Toolbox và bảng Tool Settings (người dùng yêu cầu 2026-12-18)
-
-- Icon `icons/MT_CreateGuide.png`, `icons/MT_GrabGuide.png` (32 pixel, kèm `_150`, `_200`), vẽ bằng `Tools/MakeIcons/make_guide_icons.py` (chạy bằng mayapy, Qt offscreen). Gán bằng `draggerContext -image1 guide_display.icon_path(...)` (đường dẫn đầy đủ tính từ `__file__`, Maya hiện được). Bộ cài chép cả thư mục `icons/` nên không cần thêm gì.
-- `draggerContext` thuộc lớp `defaultTool` (`contextInfo -c`), Tool Settings gọi `defaultToolValues <ctx>`. `SourceCode/Logic/guide_tool_settings.py` ghi đè proc này (`install()`, gọi trong `hair_tools_logic.create_guide`/`grab_guide` trước khi đổi tool): ctx của mình thì `show(ctx)` dựng `columnLayout MT_GuideToolSettings` trong `toolPropertyWindow -q -location`, đặt tên tool, nút Reset Tool trả thiết lập về mặc định (`reset_tool`); ctx khác chạy y logic `defaultToolValues.mel` gốc. Proc chỉ gọi module đã có trong `sys.modules`, không import.
-- Create Guide: slider Guide CVs (Guide mới) và hướng dẫn. Grab Guide: Grab Radius, Select Radius, Giữ độ dài, Không đâm vào Proxy và hướng dẫn phím.
-- Đồng bộ hai nơi: `guide_display.SETTING_CONTROLS` + `sync_controls(key, value, skip)`; hàm logic nhận `source` để không sửa lại ô đang kéo. Thiết lập mới `guideCVs` (mặc định 5): `guide_tool.get_guide_cvs()` đọc thiết lập này; `set_new_guide_cvs` lưu và cập nhật slider (slider ở cửa sổ tool chỉ cập nhật khi không chọn Guide). Slider Guide CVs ở cửa sổ tool: không chọn Guide thì kéo là đổi `guideCVs`; bỏ chọn hết Guide thì slider về `guideCVs`.
-
-### Generate Curves theo Density Mask (người dùng yêu cầu 2026-12-18)
-
-- Bỏ cách cũ bắt chọn Face. Giờ giống XGen: tô Density Mask lên Proxy rồi sinh Curve, dáng và độ dài nội suy từ Guide. Người dùng thiên về tô trực tiếp, nhập ảnh greyscale là phụ.
-- Code: `SourceCode/Logic/hair_generate.py` (mới). Hàm bọc trong `hair_tools_logic.py`: `paint_density_mask`, `fill_density_mask`, `invert_density_mask`, `smooth_density_mask`, `delete_density_mask`, `import_density_mask`, `generate_curves(count, cvs, length_random)` (bỏ trống thì đọc optionVar), `set_generate_setting`.
-- Mask: attr `doubleArray` `mtDensityMask` trên shape của Proxy (mỗi đỉnh một giá trị 0..1, lưu cùng scene), mới tạo là đen 0. Số đỉnh đổi thì cắt hoặc thêm đen và cảnh báo. Tô bằng Paint Attributes Tool của Maya: `makePaintable`, `source "artAttrCreateMenuItems.mel"` rồi `artSetToolAndSelectAttr("artAttrCtx", "mesh.<shape>.mtDensityMask")`, bật `colorfeedback`, kẹp 0..1, mở `toolPropertyWindow`. Độ phân giải Mask = số đỉnh của Proxy.
-- Nhập ảnh: `MImage` + `ctypes.string_at(pixels())`, độ sáng 0.299/0.587/0.114, hàng 0 của MImage là đáy ảnh (khớp v = 0, đã thử). Lấy mẫu song tuyến theo UV từng face-vertex, đỉnh trên seam lấy trung bình. Proxy không có UV thì báo lỗi.
-- Rải gốc: tam giác có trọng số diện tích x mật độ, lấy `5 x số Curve` điểm ứng viên (loại theo mật độ nội suy tại điểm), rồi Weighted Sample Elimination (Yuksel 2015) còn đúng số Curve; bán kính cặp điểm co giãn theo 1 / căn mật độ (mật độ tối thiểu 0.05). Curve Count là tổng số, Mask chỉ quy định chỗ dày chỗ thưa. Đang chọn Face của Proxy thì chỉ sinh trên Face đó (nhân với Mask nếu có). Không chọn Face mà chưa có Mask hoặc Mask đen hết thì cảnh báo.
-- Dáng: mỗi Guide lấy `cvs - 2` điểm cách đều theo độ dài trong hệ trục riêng (Y pháp tuyến Proxy, X hướng ngọn chiếu lên mặt tiếp tuyến). Trộn 4 Guide gần nhất bằng Shepard có bán kính (trọng số về 0 khi Guide rời nhóm gần nhất, để dáng chuyển mượt). Chưa có Guide thì mọc thẳng theo pháp tuyến dài 15% đường chéo Proxy.
-- Curve dựng bằng edit point (đi qua các điểm, số CV = `cvs`), gốc trùng cv[0], pivot ở gốc. `fit_outside`: dựng curve tạm trong bộ nhớ (`MFnNurbsCurveData`, phải giữ biến data, không thì curve hỏng), lấy 4 mẫu mỗi đoạn, mẫu chìm thì nâng hai điểm đầu đoạn theo pháp tuyến, tối đa 4 lần; rồi `cmds.curve(point=, knot=)` từ đúng curve đã kiểm tra. `MMeshIntersector` trả điểm theo object space: phải nhân `inclusiveMatrix`, pháp tuyến nhân nghịch đảo chuyển vị.
-- **Xem thử và Apply** (người dùng yêu cầu 2026-12-18, vì tô Mask, đổi thông số, chỉnh Guide rồi Generate lại nhiều lần sẽ sinh Curve thừa): Generate sinh vào group xem thử `GeneratedHair_Preview_GRP` (attr `mtGeneratePreview`), Generate lại thì xoá group xem thử cũ trong cùng bước undo `MT_GenerateCurves`. Nút **APPLY** (`apply_preview`, undo `MT_ApplyCurves`): thoát tool tô nếu đang tô, bỏ attr, đổi tên group thành `GeneratedHair_GRP#`, **xoá Density Mask**, hiện `inViewMessage`. Chuột phải APPLY: Discard Preview (`discard_preview`, giữ Mask).
-- Generate khi chưa có Mask (và không chọn Face): `hair_generate.MaskMissing`, `hair_tools_logic._warn_mask_missing` hiện `confirmDialog` giải thích mỗi lần Apply là xoá Mask để bắt đầu lần Generate mới, nút "Paint Mask" mở tool tô luôn.
-- Curve tên `hairCurve#`, thanh tiến trình chính, Esc dừng giữa chừng. Guide Mode ON thì không chọn Curve mới (`select=False`).
-- UI phần 3 (dưới các ô hiển thị Guide): 1 dòng chữ, hàng 3 nút Paint Mask (cam, chuột phải mở menu Mask), Import Image (chuột phải mở menu Mask), Mask Tools (chuột trái hoặc phải mở menu: Fill trắng, Fill đen, Invert, Smooth, Delete Mask); slider Curve Count (`mt_gen_count`, optionVar `genCount` 200), Curve CVs (`mt_gen_cvs`, `genCVs` 6), Length Random % (`mt_gen_length_random`, `genLengthRandom` 10); hàng GENERATE CURVES (xanh dương, 62%) và APPLY (xanh lá). Hotkey `MT_GenerateHair_RTC` gọi `generate_curves()` không tham số vẫn chạy.
-- Sau khi sửa Mask bằng nút, nếu đang ở Paint Attributes Tool thì `setToolTo` lại ctx để vẽ lại màu.
+- Thứ tự mục: 1 Proxy Mesh, 2 Flip Curves, 3 Guides & Generation, 4 Edit Curves, 5 Groom Modifiers, 6 Display.
+- Mục 5 (sau khi bỏ Random Flip UV): Wave & Curl, Clump, Distribute / Relax Curves, Random Transform, Align To Guides (Deform to Guide Shape, Preserve Hair Length, Blend Falloff, Min Lift Angle).
+- Mục 5 đầu tiên là khối Wave & Curl: Wave Amp, Wave Count, Curl Radius, Curl Turns, Random %, Root Fade % (`mt_style_*`, `STYLE_CONTROLS`), ô tick "Giữ độ dài sợi khi có sóng, xoắn"; tiếp theo khối Clump: Clump %, Clump Count (`intSliderGrp` `mt_style_clump_count`, 1..10, gõ tới 50); hướng dẫn nằm trong tooltip. Mọi ô số bắt đầu từ 0 (Wave Count, Curl Turns tối thiểu 0). Chọn Curve Generate thì các ô đọc thông số của Curve chọn đầu tiên (`refresh_style_controls`, scriptJob SelectionChanged, Undo, Redo).
+- Mục 3: nút "Create Guide" rộng hết hàng (chuột phải: "Set Selected Curves as Guides"); Paint Mask, Import Image, Mask Tools; Curve Count (`genCount` 200), Length Random (`genLengthRandom` 10); GENERATE CURVES (chuột phải: Rebind) và APPLY (chuột phải: Discard Preview). **Không có ô Curve CVs**: Generate dùng chung `guideCVs`.
+- Mục 4 Edit Curves (người dùng yêu cầu: Grab, CVs dùng cho mọi curve nên tách riêng): ô "CVs" (`mt_guide_cvs`, khoá `guideCVs`); hàng 3 nút rộng 109 "Grab", "Duplicate", "Guide Mode: ON/OFF" (`mt_guide_mode_btn`, chuột phải: Clear Guides); Grab Radius, Select Radius, ô tick "Giữ độ dài" và "Không đâm vào Proxy". **Chỉ có một nút Guide Mode** (người dùng yêu cầu bỏ nút ở mục 3). Đổi Guide Mode thì slider CVs đọc lại.
+- Mục 6 Display ở cuối, thu gọn sẵn (người dùng yêu cầu: thiết lập hiển thị chỉ chỉnh một lần, không xen giữa nút thao tác; sau này thêm thiết lập hiển thị khác vào đây). Nhóm "Guide" (Guide Color đỏ, Guide Width 3, chấm CV, CV Dot Size 10, CV Color 1.0 0.45 0.0, Selected CV 0.0 1.0 0.2) và nhóm "Curve thường" (`curveStyle` 1, `curveColor` 0.25 0.6 1.0, `curveWidth` 1, `curveShowDots` 1, `curveDotSize` 8, `curveDotColor` 1.0 0.85 0.1, `curveDotSelColor` 0.0 1.0 0.2). Tắt ô tick thì làm mờ ô liên quan.
+- **Không có dòng ghi chú dưới hàng nút**: hướng dẫn nằm trong tooltip và bảng Tool Settings. `show_ui` đưa chiều rộng về `winWidth` (380) mỗi lần mở.
 
 ### Guide Mode
 
-- ON (nút xanh lá): chọn và chỉnh Guide bình thường. **Curve thường (không phải Guide) bị khoá** (người dùng yêu cầu 2026-12-18): `guide_display.apply_curve_lock` đặt `overrideDisplayType = 2` (Reference) cho shape có displayType 0, bỏ qua curve đang Template/Reference sẵn; `update()` bỏ curve thường và CV của chúng khỏi vùng chọn và hilite (`_drop_plain_curves_from_selection`, transform chỉ bị bỏ khi mọi shape là curve thường). Curve mới tạo khi ON: `MDGMessage.addNodeAddedCallback(..., 'nurbsCurve')` gom `MObjectHandle` rồi `evalDeferred(_lock_new_curves)`. OFF thì mở khoá: displayType 2 về 0, các ô override khác đều mặc định thì tắt `overrideEnabled` (curve người dùng tự đặt Reference cũng bị mở, chấp nhận). Mở scene áp lại theo chế độ. Khoá và mở khoá không vào undo.
-- `set_guides` đánh dấu Guide trước rồi mới bật ON (bật trước thì curve đang chọn bị khoá và bỏ chọn). Muốn chọn curve thường để Set as Guides thì phải tắt Guide Mode. `clear_guides` tắt cả `overrideRGBColors` và khoá Guide cũ nếu đang ON.
-- OFF (nút xám): mọi Guide `overrideDisplayType = 2` (Reference). Người dùng chọn cách này, chấp nhận đường xám/đen. Viewport bỏ qua Guide khi click hay quét chọn, chọn vật phía sau. Guide đang chọn hoặc hilite bị bỏ ra; chọn qua Outliner cũng bị `update()` bỏ ra; `selected_guides()` trả rỗng nên slider không rebuild.
-- Create Guide và Set Selected Curves as Guides tự bật lại ON.
-- Chuyển sang OFF khi đang ở Create Guide hoặc Grab Guide thì thoát luôn, về tool Select (`guide_tool.exit_tool`, `guide_grab.exit_tool`, gọi trong `hair_tools_logic.set_guide_edit_mode`). Đang ở tool khác thì giữ nguyên tool đó (người dùng yêu cầu 2026-12-18).
-- Mở scene thì áp lại kiểu hiển thị theo chế độ hiện tại (callback `kAfterOpen`). Clear Guides tắt `overrideEnabled` nên Guide bị bỏ thẻ cũng hết Reference.
+- Quyết định đối tượng của Grab, ô CVs và Duplicate: ON là Guide, OFF là Curve thường.
+- ON: Curve thường bị khoá (`overrideDisplayType = 2`, bỏ khỏi vùng chọn và hilite; curve mới khoá qua `addNodeAddedCallback` + `evalDeferred`). OFF: Guide bị ẩn hẳn (`overrideVisibility = 0`, `overrideDisplayType` luôn 0; người dùng yêu cầu 2026-12-19, trước đó là Reference), Guide ẩn vẫn điều khiển Curve Generate; Clear Guides trả `overrideVisibility` về 1. Khoá, mở khoá không vào undo, áp lại khi mở scene.
+- Create Guide và Set Selected Curves as Guides tự bật ON. Tắt khi đang Create Guide thì về tool Select; Grab thì giữ tool, đổi đối tượng, hiện lại `inViewMessage`.
 
-### Slider Guide CVs
+### Create Guide (`guide_tool.py`, context `MT_CreateGuideCtx`)
 
-- Không chọn Guide: số CV cho guide mới. Đang chọn Guide: kéo để rebuild ngay (từ bản gốc chụp lúc bắt đầu kéo, giữ gốc và ngọn, cả lần kéo là 1 bước undo `MT_RebuildGuide`). Chọn guide thì slider tự hiện số CV.
-- "Đang chọn Guide" gồm cả Guide ở chế độ Control Vertex chưa chọn CV nào (`selected_guides` đọc thêm `ls -hilite`).
-- `curve -replace` làm Maya bỏ hilite **và tắt kiểu chọn `selectType -ocm -cv`**. Rebuild xong phải bật lại cả hai (`guide_display.capture_hilite_types`, `restore_hilite`). Undo/redo lần rebuild cũng bật lại (job Undo xem `redoName`, job Redo xem `undoName`). Slider cập nhật số CV sau undo/redo qua `evalDeferred`.
-- Khi kéo, Guide đang rebuild hiện chấm ở mọi CV kể cả chế độ Object (attr `previewGuides`). **Thả ra thì tắt ngay** (`PREVIEW_HOLD_MS = 0`, người dùng thấy giữ lại gây cảm giác chậm). **Ở chế độ Control Vertex thì chấm phải còn nguyên sau khi thả** (người dùng nhắc).
+- Click cắm Guide theo pháp tuyến, kéo để trượt, click gốc có sẵn rồi kéo để dời, Ctrl+Click xoá, Q thoát. Mỗi click một bước undo. Độ dài Guide mới = Guide gần nhất, chưa có thì 15% đường chéo bbox Proxy.
 
-### Chấm CV
+### Grab (`guide_grab.py`, context `MT_GrabGuideCtx`)
 
-- Chỉ hiện khi Guide ở chế độ Control Vertex (chuột phải chọn Control Vertex, hoặc F8 với kiểu chọn CV): **mọi CV** có chấm màu CV Color, CV đang chọn màu Selected CV. Chế độ Object, Edit Point, Hull thì không có chấm.
-- Soft Selection bật: CV trong vùng ảnh hưởng có màu chuyển dần từ CV Color sang Selected CV theo trọng số (`MGlobal.getRichSelection(False)`, chỉ dùng component có `hasWeights`, gom `SOFT_LEVELS = 16` mức).
-- Nhận biết chế độ CV: Guide trong hilite list và `_cv_mode()` (F8 xem `selectType -q -cv`, chuột phải xem `selectType -q -ocm -cv`) ghi vào attr `cvMode`. `MGlobal.componentSelectionMask()` không phản ánh mặt nạ `-ocm` nên không dùng.
-- Chấm do plugin `SourceCode/Plugins/MT_GuideDots.py` vẽ (API 2.0, `MPxLocatorNode` + `MPxDrawOverride` luôn dirty, `MUIDrawManager.points`, X-ray, không chọn được). Chỉ có 1 node `MTGuideDot|MTGuideDotShape` (attr `dotSize`, `dotColor`, `dotSelColor`, `cvMode`, `previewGuides`), ẩn khỏi Outliner, `setDoNotWrite`, xoá trước khi lưu, `writeRequires` tắt. `guide_display.py` nạp plugin theo `__file__`; mỗi lần `start()` gỡ plugin ra để nạp code mới.
+- Brush giống Grab của Sculpt: CV trong vòng (pixel) dời theo, falloff smoothstep ngược, gốc đứng yên, mặt phẳng kéo vuông góc hướng nhìn. 1 bước undo `MT_GrabGuide`. Ảnh hưởng truyền dọc curve (`SAMPLES_PER_SPAN = 10`, hàm cơ sở B-spline).
+- Lọc che khuất bằng tia từ camera (Proxy chắn trước thì bỏ). "Giữ độ dài" (`grabKeepLength`), "Không đâm vào Proxy" (`grabCollide`, đẩy ra 0.2% đường chéo).
+- Phạm vi: không chọn gì thì mọi đối tượng đang hiện; đang chọn thì chỉ các curve đó (`selected_target_shapes`). Curve Template/Reference do người dùng đặt thì bỏ qua (`_user_locked`).
+- Shift + kéo: relax (`MT_RelaxGuide`). Ctrl + kéo: bỏ chọn; Ctrl + Shift + kéo: chọn thêm (`MT_GuideSelect`). Chuột giữa: dời curve trượt trên Proxy (`MT_MoveGuide`).
+- B + kéo ngang: cỡ Grab (`grabRadius` 80); Ctrl + B: cỡ bút chọn (`grabSelectRadius` 30). Phím B bắt bằng Qt event filter (`_ResizeKeyFilter`). Modifier đọc bằng `cmds.getModifiers()`.
+- Vòng brush do plugin vẽ, vị trí trong `sys.modules['MT_GuideDots_state']`. Tăng tốc: `_entries`, `_entry_screen`, `_invalidate`, `_box_near` (2000 Curve: bấm 0.07 giây).
+- Curve Generate dời CV bằng `cmds.xform` thì Maya lưu tweak, Curve vẫn bám Guide.
 
-## Git
+### Ô CVs (`guide_tool.rebuild_drag`, `rebuild_change`)
 
-- `main`: commit `43ca675` (launcher + bộ cài mới), đã push.
-- `dev_guide`: commit `ace1626` (Create Guide + HANDOFF.md), đã push, branch nối `origin/dev_guide`.
-- `dev_guide`: commit kế sau `ace1626` (hiển thị Guide, Guide Mode, rebuild, chấm CV, Grab Guide), đã push. Người dùng bảo tạm dừng ở đây (2026-12-18).
-- `backup_before_restart_20261217_220151/` là untracked, không commit.
+- Không chọn curve: số CV của Guide mới và Curve Generate (`guideCVs` 5; Tool Settings của Create Guide cũng tên "CVs"). Đang chọn: kéo để đổi ngay, 1 bước undo `MT_RebuildGuide`. Đối tượng: `selected_curves()` theo Guide Mode. Slider hiện số CV của curve chọn sau cùng (`last_selected_curve`, dừng sớm).
+- Guide và Curve không history: `curve -replace` từ bản chụp. `curve -replace` làm mất hilite và `selectType -ocm -cv`, phải bật lại cả hai (`capture_hilite_types`, `restore_hilite`), kể cả sau undo/redo.
+- Curve Generate: ghi `curveSamples[i] = CVs - 2` trên node (`_rebuild_follow`, mỗi node một lần), Curve vẫn bám Guide. Tweak nội suy theo vị trí dọc curve (`_resample_tweaks`), về số CV cũ thì trả đúng tweak cũ. Phải `getAttr spans` ép shape tính lại trước khi ghi tweak; xoá tweak thừa bằng `removeMultiInstance`. Mảng `controlPoints` có thể còn phần tử "ma" ở chỉ số vượt số CV (đọc ra giá trị CV cuối): `_read_tweaks(shape, count)` bỏ qua.
+- Curve có history khác, curve khép kín, node của plugin cũ chưa có `curveSamples`: bỏ qua, `cmds.warning`.
 
-## File thêm/sửa trong commit sau ace1626
+### Duplicate (`SourceCode/Logic/curve_duplicate.py`)
 
-- `SourceCode/Plugins/MT_GuideDots.py` (mới): plugin vẽ chấm CV và vòng brush Grab, node `mtGuideDots`, typeId `0x0007F1A1` (dải dùng nội bộ), attr `drawDots`, `brush_state()`.
-- `SourceCode/Logic/guide_grab.py` (mới): Grab Guide (`start_tool`, `exit_tool`, `get_radius`, `set_radius`, Qt hover filter).
-- `SourceCode/Logic/guide_display.py` (mới): optionVar (`get_setting`, `set_setting`), `style_guide_shape` (màu, độ dày, kiểu hiển thị theo Guide Mode), `change_width`, `change_guide_color`, `editing_guides`, `set_edit_guides`; nạp plugin, tạo/xoá node chấm (`update`, `clear`, `change_dot_size`, `change_dot_color`, `change_dot_sel_color`, `set_show_dots`, `pause`); xem trước khi rebuild (`set_preview`, `end_preview`); hilite (`capture_hilite_types`, `restore_hilite`, `remember_rebuild_hilite`, `REBUILD_CHUNK`); theo dõi (`start`, `stop`, `ensure_started`: scriptJob SelectionChanged, SelectModeChanged, SelectTypeChanged, Undo, Redo + callback BeforeSave, AfterSave, AfterOpen).
-- `SourceCode/Logic/guide_tool.py`: `mark_as_guide` chỉ gọi `style_guide_shape`; `get_guide_cvs`, `get_new_guide_length`; Rebuild (`selected_guides`, `curve_data`, `cv_count`, `rebuild_guide`, `rebuild_guides`, `is_rebuilding`, `rebuild_drag`, `rebuild_change`); `start_tool` gọi `guide_display.ensure_started()`.
-- `SourceCode/Logic/hair_tools_logic.py`: import/reload `guide_display`, `guide_tool`, `guide_grab` theo thứ tự; `grab_guide`, `change_grab_radius`, `set_grab_option`; hàm bọc cho UI (rebuild, màu, độ dày, chấm, `set_guide_edit_mode`, `guide_edit_mode`, `_ensure_guide_edit_mode`...); `clear_guides` trả `lineWidth` về -1.
-- `SourceCode/UI/MT_HairTools.py`: bỏ `mt_guide_len`; thêm `mt_guide_mode_btn`, `mt_guide_color`, `mt_guide_width`, `mt_guide_show_dots`, `mt_guide_dot`, `mt_guide_dot_color`, `mt_guide_dot_sel_color`; `mt_guide_cvs` min 4 có drag/change rebuild; scriptJob SelectionChanged/Undo/Redo gắn cửa sổ; cuối `show_ui` gọi `logic.start_guide_display()`.
+- Ctrl+D của Maya: Guide giữ thẻ nhưng mất `lineWidth` (đã sửa: `guide_display._lock_new_curves` gọi `_restyle_guide_shapes`); Curve Generate thành curve tĩnh, mất bám Guide.
+- Nút Duplicate (`duplicate_curves`): curve đang chọn, 1 bước undo `MT_DuplicateCurves`, bản sao nằm đúng chỗ, cùng group, được chọn. Guide: `duplicate` + `mark_as_guide`. Curve Generate: `_add_follow_entries` nối thêm mục vào node (rootPoints, rootNormals, lengthScales, bindGuides/bindWeights theo bindCount, curveSamples), nối `outCurves[mới]` vào shape bản sao, rồi `_copy_tweaks` (shape duplicate không history nên controlPoints đang là toạ độ CV, phải ghi lại thành tweak của bản gốc). Curve thường khác: duplicate thường.
+- Guide vừa duplicate chưa ảnh hưởng Curve Generate cho tới khi Rebind.
 
-## Việc đã xong (đã thử trên Maya 2023 có giao diện, trừ khi ghi khác)
+### Generate theo Density Mask (`hair_generate.py`)
 
-- Launcher, bộ cài kéo thả (commit, push). Create Guide (người dùng xác nhận).
-- Độ dài guide mới, rebuild 5 -> 9 -> 12 -> 7 giữ gốc, undo đúng (thử bằng `maya.standalone`).
-- Chấm CV: Object không chấm; chuột phải Control Vertex thì mọi CV chấm cam; chọn CV thì xanh; Edit Point hết chấm; F8 + CV có chấm; curve thường không có; đổi màu, cỡ áp ngay; dời CV chấm theo; lưu `.ma` không có node chấm và không có `requires`.
-- Soft Selection: chọn cv[4] bán kính 4 thì chấm chuyển dần xanh lá, vàng, cam; tắt thì chỉ cv[4] xanh.
-- Rebuild: Object kéo tới 8 có 8 chấm, thả ra hết chấm; chế độ CV không chọn CV kéo tới 6 thì rebuild, thả ra vẫn chế độ CV và đủ 6 chấm; undo về 8, redo về 6, vẫn chế độ CV, slider khớp.
-- Guide Mode: OFF thì Reference, thoát chế độ CV, click lên chỗ Guide đè lên card thì chọn card, chọn bằng lệnh bị bỏ ra, rebuild không đổi; ON thì click chọn được Guide; Create Guide khi OFF tự bật ON.
-- Guide Color áp đúng; cửa sổ tool hiện đủ ô mới.
-- Tắt Guide Mode khi đang Create Guide thì về `selectSuperContext`; đang ở Move tool thì không đổi tool; bật lại ON không đổi tool.
-- Grab Guide (gọi thẳng hàm bên trong, chưa thử bằng chuột thật): gốc đứng yên, giữ độ dài, Guide mặt sau không bị kéo, undo/redo 1 bước; kéo ngọn chìm vào khối cầu: tắt va chạm thì chìm 2.43, bật thì nằm ngoài mặt 0.035; đổi cỡ bằng chuột giữa cập nhật slider; MouseMove giả lập đặt vòng đúng toạ độ; playblast thấy vòng brush; tắt Guide Mode thì thoát tool, gỡ event filter; tắt chấm CV thì node chỉ còn khi đang Grab.
-- Người dùng xác nhận Grab Guide kéo được bằng chuột thật. Phím B (sự kiện Qt giả lập): B + chuột trái đổi cỡ 80 -> 130, Guide không đổi; nhả B thì về kéo Guide; autorepeat không làm mất trạng thái; Shift+B, gõ trong QLineEdit không bị bắt; thoát tool gỡ filter.
-- Sửa lỗi `ValueError: not enough values to unpack (expected 3, got 2)` khi kéo bằng Grab (người dùng báo): `_add_preview` của plugin tạo mục 2 phần trong khi `_collect_points` đọc 3 phần (từ lúc thêm Soft Selection). Lỗi cũng làm hỏng chấm xem trước khi kéo slider Guide CVs. Giờ dùng `_entry`. Đã tái hiện lỗi với bản cũ và kiểm tra bản mới bằng mayapy gọi thẳng `guide_cv_points`; ảnh chụp giữa lúc Grab thấy đủ 5 chấm.
-- Grab theo đường curve và che khuất: brush 15 pixel đặt giữa hai CV giờ kéo được (trước 0.01, nay 0.29, 1.0, 0.93); Guide đỉnh đầu với camera thấp kéo được, gốc yên, độ dài giữ; Guide khuất sau khối cầu trùng vị trí màn hình với Guide trước không bị kéo theo.
-- Người dùng xác nhận B + chuột trái đổi được cỡ. Sửa vòng không cập nhật lúc kéo: gọi đổi cỡ liên tiếp không qua idle rồi đọc `readColorBuffer`, thấy vòng 140 rồi 330 kèm số, thả ra mất số.
-- Maya tự đánh dấu scene modified khi chọn CV trên giao diện, kể cả không có tool: không phải lỗi của tool.
-- Shift relax (gọi thẳng `_press(..., 'relax')` và `_drag_relax` trên Maya có giao diện): Guide thẳng có đoạn 1, 0.5, 0.5, 5 thành khoảng 1.75 đều, gốc và ngọn yên, undo/redo 1 bước; vòng brush xanh lơ; nhấn/nhả Shift (QKeyEvent giả lập) đổi màu đúng. Guide cong (mayapy): bật giữ độ dài thì độ dài đường gấp khúc giữ nguyên 5.6532, tắt thì ngắn đi chút ít do cắt góc.
-- Phạm vi và quét chọn (3 Guide, gọi thẳng hàm trên Maya có giao diện): không chọn thì Grab kéo cả 3; chọn Guide giữa thì chỉ Guide giữa; Relax cũng chỉ Guide đang chọn; Ctrl quét Guide trái bỏ chọn đúng, undo chọn lại; Ctrl + Shift quét từ phải sang trái chọn thêm đủ 3, undo về 1; chọn group rồi Ctrl quét thì còn 2 Guide; chế độ CV: chọn thêm thì Guide mới vào hilite, bỏ chọn thì unhilite; màu vòng đổi đúng khi nhấn/nhả Ctrl, Shift. `undoInfo -q -undoName` trả rỗng sau các chunk này nhưng undo vẫn đúng 1 bước.
-- Cỡ bút chọn riêng (Maya có giao diện, mở cửa sổ tool thật): slider Select Radius có; Grab 120, Select 20: vòng quét có bán kính 20, Ctrl quét cạnh Guide trái chỉ bỏ chọn Guide trái (Guide giữa cách 102 pixel); B + Ctrl kéo thì Select 20 -> 45, Grab giữ 120, slider cập nhật; chuột giữa không Ctrl thì Grab 120 -> 100, Select giữ 45; nhấn Ctrl vòng thành 45 màu đỏ, nhả về 100 màu vàng; Ctrl + B nhận, Alt + B không.
-- Icon và Tool Settings (Maya có giao diện): ô tool trên Toolbox hiện icon Grab rồi Create (chụp Toolbox); `toolPropertyWindow` chọn tab `MT_GuideToolSettings`, tên "Grab Guide"/"Create Guide", đủ ô; đổi cỡ ở Tool Settings thì slider cửa sổ tool theo và ngược lại; Reset Tool về 80/30/bật; Guide CVs: không chọn Guide thì slider cửa sổ tool theo (8), chọn Guide thì không đổi; draggerContext khác vẫn ra tab `defaultTool` không lỗi.
-- Chuột giữa dời Guide (quả cầu, camera chéo, gọi thẳng hàm): gốc từ (0, 5, 0) tới (3.41, 3.64, 0.33) vẫn nằm trên Proxy (khoảng cách 0), độ dài các đoạn giữ nguyên, đoạn đầu trùng pháp tuyến mới, pivot ở gốc, Guide khác không đổi, cỡ bút không đổi, undo 1 bước; kéo ra ngoài viền quả cầu (tia hụt) gốc vẫn bám mặt; đang chọn Guide khác thì bấm lên Guide này không dời gì.
-- Generate Curves (mayapy, khối cầu có translate, scale lệch, xoay): chưa có Mask thì báo lỗi; Mask nửa trên trắng, dải xám 0.3, dưới đen: 300 Curve đều nằm trên mặt, không có gốc ở vùng đen; khoảng cách gốc gần nhất nhỏ nhất 0.454 (rải ngẫu nhiên thuần 0.049); Curve theo hướng Guide 177/177; Curve trùng gốc Guide thì khớp dáng Guide (sai số 0); Guide cắm chìm sâu 0.9 vào Proxy mà Curve sinh ra 0/3800 mẫu chìm; chọn 80 Face thì chỉ sinh trên đó; undo 1 bước xoá hết; 1000 Curve 0.56 giây. Nhập ảnh gradient vào polyPlane: đỉnh UV (0, 0) nhận màu đáy ảnh.
-- Xem thử, Apply, khoá curve (mayapy và Maya có giao diện): Generate 100 rồi 150 còn đúng 150 trong 1 group xem thử, undo về 100, redo 150; Apply: group thành `GeneratedHair_GRP1`, Mask xoá, undo có lại Mask và group xem thử; Generate khi không có Mask hiện hộp thoại, không sinh; lần Generate mới không đụng group đã Apply; Discard xoá Curve xem thử. ON: curve vẽ mới tự thành Reference sau idle, `select` curve thường bị bỏ ra, Curve Generate ra bị khoá và không được chọn; curve có màu override giữ màu; Template giữ nguyên; Guide Normal. OFF: mở khoá về như cũ, chọn được curve. Hàng GENERATE / APPLY vừa khung, cửa sổ vẫn rộng 388.
-- Maya có giao diện: Paint Mask vào `artAttrContext`, attr `mesh.headShape.mtDensityMask`, có `colorfeedback`, Proxy được chọn; Flood Value 1 ghi đủ 572 đỉnh = 1; playblast thấy Mask trắng đen đúng; nút Generate trong cửa sổ tool sinh 200 Curve; cửa sổ vẫn rộng 388.
+- Mask: attr `doubleArray` `mtDensityMask` trên shape Proxy (mỗi đỉnh 0..1, mới tạo đen). Tô bằng Paint Attributes Tool, nhập ảnh greyscale theo UV, menu Fill, Invert, Smooth, Delete.
+- Rải gốc: ứng viên `5 x số Curve`, Weighted Sample Elimination (Yuksel 2015). Chọn Face của Proxy thì chỉ sinh trên Face đó.
+- Dáng: trộn 4 Guide gần nhất bằng Shepard có bán kính, hệ trục riêng (Y pháp tuyến, X hướng ngọn). Chưa có Guide thì mọc thẳng 15% đường chéo. `fit_outside` giữ cả đoạn giữa ngoài Proxy.
+- Xem thử và Apply: Generate sinh vào `GeneratedHair_Preview_GRP` (thay group cũ trong cùng bước undo); APPLY đổi tên `GeneratedHair_GRP#`, xoá Mask, giữ node; Discard Preview xoá cả node. Chưa có Mask thì hộp thoại mời Paint Mask.
+
+### Curve bám Guide (plugin `SourceCode/Plugins/MT_HairFollow.py` 1.4, node `mtHairFollow`, typeId `0x0007F1A2`)
+
+- Mỗi lần Generate một node `hairFollow#`, nối group qua attr message `mtHairFollowNode`. `guideShape.worldSpace[0] -> inGuides[k]`, `proxyShape.worldMesh[0] -> inProxy`, `outCurves[i] -> hairCurveShape.create`.
+- Dữ liệu: `rootPoints`, `rootNormals`, `lengthScales`, `bindGuides`, `bindWeights`, `bindCount`, `sampleCount`, `collideOffset`, `defaultLength`, `curveSamples` (số điểm riêng từng Curve, 0 là dùng `sampleCount`). Mẫu Guide lưu theo số điểm `{số điểm: mẫu}`.
+- Node chỉ tính lại Curve gắn với Guide vừa đổi hoặc Curve vừa đổi số CV (so dữ liệu trong bộ nhớ, đúng cả khi bật Evaluation Manager). Đổi mảng dữ liệu khác (Rebind, Duplicate) thì tính lại cả node.
+- Chỉnh riêng: dời CV thì Maya lưu tweak cộng lên dáng theo Guide. Delete History để tách khỏi Guide. Không dùng `MFnNurbsCurve.setCVPositions` trên curve có history (ghi đè tweak CV khác).
+- Nạp plugin: `hair_generate.load_follow_plugin()` (trong `generate` và `start_guide_display`), bật autoload. File plugin đổi mà scene còn node thì báo phải mở scene mới.
+- Rebind (chuột phải GENERATE CURVES): `hair_generate.rebind(nodes)` tính lại trọng số theo Guide hiện có, gỡ rồi nối lại `inGuides` từ 0, 1 bước undo `MT_RebindCurves`, node không đổi thì để nguyên. Phạm vi: `selected_follow_nodes()`, không có thì mọi node. Kết quả giống Generate lại với đủ Guide.
+
+### Wave & Curl (plugin `MT_HairFollow` 1.4, `hair_generate` mục "Sóng và xoắn")
+
+- Người dùng yêu cầu 2026-12-19: mặc định mọi ô về 0, Generate luôn ra Curve thẳng, cần xoắn thì kéo ô sau. Ô số không lưu optionVar nữa (`_style_value` chỉ lưu `STYLE_SAVED_KEYS` = ô tick Giữ độ dài); Generate dùng `style_settings()` = `DEFAULTS`. Attr của plugin cũng mặc định 0 (clumpCount 1). Không chọn gì thì ô hiện thông số chung của node mới nhất trong scene. Có sóng cần cả Amp và Count lớn hơn 0 (ghi trong tooltip).
+
+- Attr trên node: `waveAmplitude`, `waveCount`, `curlRadius`, `curlTurns` (biên độ, bán kính theo đơn vị scene; số sóng, số vòng trên cả sợi), `styleRandom`, `rootFade` (0..1), `keepLength`. Thiết lập lưu ở `guide_display.DEFAULTS` khoá `style*` (Random, Root Fade theo phần trăm), bảng đổi `hair_generate.STYLE_ATTRS`.
+- Node: đường trộn từ Guide là trục, `styled_points` cộng sóng (mặc định lượn ngang, song song bề mặt) và xoắn theo hệ trục parallel transport (`strand_frames`), rồi mới `fit_outside`. Ngẫu nhiên lấy theo toạ độ gốc (`_hash01`) nên Duplicate, mở lại scene ra đúng dáng. `keepLength`: co trục đều quanh gốc (`_axis_scale`, Newton, tối thiểu 0.2). Đổi thông số style thì tính lại mọi Curve của node, không lấy mẫu lại Guide.
+- Số CV: phía Python tăng `curveSamples` từng Curve tới `style_samples` (6 điểm mỗi sóng, 8 mỗi vòng, nhân thêm theo Random, trần 200) qua `guide_tool._rebuild_follow` nên tweak giữ; không tự giảm. Generate mới đặt `sampleCount` = max(CVs - 2, cần thiết).
+- Thông số riêng từng Curve: mảng `curveStyles` (doubleArray, 10 phần tử mỗi Curve từ 1.4 (1.3 là 7) theo thứ tự `STYLE_ATTRS`, âm hoặc thiếu là dùng attr chung). Node gộp thông số từng Curve (`_read_styles`) và chỉ tính lại Curve có thông số đổi. Python: `hair_generate.write_style`, `curve_style`, `curve_styles_array`, `style_targets`, `first_selected_follow_curve`, `_follow_link`. Duplicate chép cả phần tử `curveStyles`.
+- Ô điều khiển: kéo thì `curve_style_drag` ghi ngay (1 undo chunk `MT_CurveStyle` cho cả lần kéo, mảng `curveStyles` đọc một lần lúc bắt đầu kéo), thả thì `curve_style_change` ghi lần cuối, tăng số CV của đúng các Curve đó (`ensure_style_samples(node, indices)`), đóng chunk. Phạm vi `style_targets()`: chọn Curve Generate thì chỉ ghi giá trị riêng cho các Curve đó (chọn đủ cả node, ví dụ chọn group, thì tính là cả node); không chọn Curve Generate nào thì mọi node trong scene (kể cả đã Apply): ghi attr chung và xoá giá trị riêng của đúng thông số đang kéo, thông số riêng khác giữ. Không có node thì chỉ lưu thiết lập. Ô hiện thông số của Curve chọn đầu tiên (chọn group: thông số chung). Node chưa có attr clump (bản 1.3 trở xuống, `has_style_attrs` kiểm tra `clumpCount`) bị bỏ qua kèm cảnh báo mở lại scene.
+- Đo trên mayapy (2000 Curve): kéo trên 10 Curve chọn 0.04 giây mỗi bước, cả 2000 Curve 0.25 giây.
+- `fit_outside` tăng tốc: chỉ kiểm tra đoạn có đầu mút cách bề mặt dưới độ dài đoạn, số mẫu mỗi đoạn `min(4, ceil(12 / số đoạn))` (curve 5 CV vẫn 4 mẫu như cũ).
+
+### Clump (plugin 1.4, attr `clumpAmount` 0..1, `clumpCount`; khoá `styleClump`, `styleClumpCount`)
+
+- Người dùng bỏ Clump Random (tỉ lệ Curve không chụm) 2026-12-19: đã gỡ attr, ô và code; `curveStyles` còn 9 phần tử mỗi Curve.
+
+- Guide chính của Curve = bind có trọng số lớn nhất (`_dominant`, nhóm `_groups`). 1 lọn: chụm vào chính Guide (điểm `world` của mẫu Guide). Từ 2 lọn: `clump_groups` chia nhóm thành N lọn, tâm là Curve trong nhóm (bắt đầu từ Curve gần gốc Guide nhất, điểm xa nhất, 4 vòng k-medoids); lần đầu thử để lọn 0 cố định ở Guide thì Guide nằm rìa nhóm nên lọn đó rỗng, đã bỏ.
+- `clumped_points`: kéo về đường tâm theo `amount * (2t - t²)`, gốc yên, chụm trên trục trước sóng, xoắn. Tâm là Curve thì dùng trục của Curve đó (`_axis_points`, cache mỗi lần compute).
+- Tính tăng dần: bảng chia lọn `_clump_tables[(Guide, N)]` xoá khi Guide đổi hoặc dữ liệu đổi; `_update_clumps` so tâm cũ, mới; Guide đổi thì Curve chụm vào Curve tâm bị ảnh hưởng (`_members`) cũng tính lại. Thông số theo vùng chọn như Wave & Curl (cùng mảng `curveStyles`).
+- Đo mayapy 2000 Curve: kéo Clump cả scene 0.21 giây mỗi bước, 10 Curve chọn 0.035 giây, đổi 1 -> 5 lọn 0.21 giây, kéo Guide khi có 5 lọn 0.15 giây.
+
+### Mục 5 Groom Modifiers: Align To Guides, bỏ Random Flip UV (người dùng yêu cầu 2026-12-19)
+
+- Bỏ hẳn nút Random Flip UV (cả hàm `random_flip_uv` ở UI và logic).
+- `align_and_deform_curves`: Deform to Guide Shape chỉ uốn hướng chính, giữ sóng, xoắn của Curve (`_deform_keep_detail`): trục chính là đa thức bậc 3 qua gốc khớp bình phương tối thiểu với CV theo tỉ lệ độ dài (`_fit_main_axis`), độ lệch CV so với trục tính trong hệ trục parallel transport (`_transport_frames`) rồi gắn lại lên trục mới trộn từ Guide. Curve ít CV hạ bậc nên vẫn uốn theo dáng Guide như cũ. Tắt Deform: chỉ xoay quanh gốc (`_rotate_to_direction`, code cũ). Bỏ qua Curve Generate (`_driven_by_follow_node`). Cả lần bấm 1 undo `MT_AlignToGuides`.
+
+### Chấm CV (plugin `SourceCode/Plugins/MT_GuideDots.py`, node `mtGuideDots`, typeId `0x0007F1A1`)
+
+- Chỉ hiện ở chế độ Control Vertex: mọi CV có chấm, CV chọn đổi màu, Soft Selection chuyển màu dần. Guide và Curve thường có cỡ, màu riêng (attr `dot*` và `curveDot*`).
+- Một node `MTGuideDot|MTGuideDotShape`, ẩn Outliner, `setDoNotWrite`, xoá trước khi lưu. `guide_display.start()` gỡ rồi nạp lại plugin.
+
+### Hiển thị Curve thường
+
+- `guide_display.apply_curve_style` / `_style_plain`: ghi plug bằng API, không vào undo, bỏ qua plug bị nối hoặc khoá. Tắt thì trả về mặc định Maya (người dùng đã được báo).
+
+### Icon và Tool Settings
+
+- Icon `icons/MT_CreateGuide.png`, `icons/MT_GrabGuide.png` (vẽ bằng `Tools/MakeIcons/make_guide_icons.py`).
+- `guide_tool_settings.py` ghi đè `defaultToolValues`: ctx của tool thì dựng bảng riêng, có Reset Tool. Đồng bộ ô hai nơi bằng `guide_display.SETTING_CONTROLS` + `sync_controls`.
+
+## Lưu ý khi commit
+
+- `MT_HairTools.py` là CRLF (blob trong git LF, `core.autocrlf=true`): `git diff` báo đổi cả file, xem bằng `git diff --ignore-cr-at-eol`. Kiểm tra `git diff --cached --stat` khi commit.
+
+## Việc đã xong (thử trên Maya 2023)
+
+- Launcher, bộ cài, Create Guide, Grab kéo và đổi cỡ: người dùng xác nhận.
+- Chấm CV, soft selection, Guide Mode, icon, Tool Settings, relax, phạm vi, quét chọn, chuột giữa: gọi thẳng hàm trên Maya có giao diện.
+- Generate (mayapy): rải đúng vùng, không chìm, chọn Face, undo; 1000 Curve 0.34 giây. Paint Mask, Flood, nút Generate trên Maya có giao diện.
+- Curve bám Guide: kéo 1 Guide (17 Guide, 1000 Curve) tính lại 215 Curve trong 0.04 giây; tweak giữ; undo, lưu, mở lại, Apply, Discard, EM parallel đúng.
+- Grab trên Curve thường (2000 Curve): kéo, relax, quét chọn, phạm vi, chuột giữa, đổi mode đúng.
+- Hiển thị Curve: màu, độ dày, chấm CV đúng; đổi màu 2000 Curve 0.07 giây.
+- Rebind: nối lại `inGuides`, giữ tweak, undo/redo khớp, chạy lần 2 không đổi gì, xoá Guide rồi Rebind đúng, phạm vi theo vùng chọn. Thêm 1 Guide vào 16 Guide đổi 587/2000 Curve quanh Guide mới, 0.05 giây.
+- Ô CVs: Curve thường 5 -> 9 và undo, Guide 5 -> 9, Guide Mode ON chọn Curve thường thì không tác động, không chọn gì thì đổi `guideCVs`; Curve Generate 7 -> 10 -> 7 tweak và ngọn trở lại đúng, 12 CV vẫn bám Guide, Curve khác không đổi, undo đúng, Rebind giữ số CV, curve có history khác bị bỏ qua. 2000 Curve Generate: bắt đầu kéo 0.36 giây, mỗi bước kèm vẽ lại 0.41 giây.
+- Duplicate: bản sao Curve Generate trùng khít bản gốc kể cả tweak, giữ số CV riêng, cùng đổi theo Guide, chỉnh bản sao không ảnh hưởng bản gốc; bản sao Guide giữ màu, độ dày, nằm trong `MT_HairGuides_GRP`; undo đúng; Ctrl+D Guide được áp lại độ dày.
+- Clump và mặc định 0 (mayapy, 60 Curve): Generate bỏ qua giá trị cũ còn trong optionVar (sóng 0, Curve 5 CV); Clump 100% 1 lọn ngọn trùng ngọn Guide, gốc yên; 3 lọn ra đúng 3 ngọn mỗi Guide; dời Guide khớp với tính lại sau khi mở scene; chọn 1 Curve chỉ Curve đó đổi, undo đúng; Duplicate Curve chụm + sóng trùng khít. Maya có giao diện: đủ ô Clump, mọi ô bắt đầu 0, Clump Count 1.
+- Wave & Curl theo vùng chọn (mayapy, 60 Curve): chọn 1 Curve thì chỉ Curve đó đổi và tăng CV, attr chung giữ nguyên; ô hiện đúng thông số Curve chọn; undo, redo đúng; kéo trên 2 Curve một undo; Duplicate giữ xoắn riêng; không chọn thì mọi Curve đổi, thông số riêng khác vẫn giữ; lưu mở lại khớp.
+- Wave & Curl (mayapy): 200 Curve bật sóng thì 5 -> 24 CV, xoắn 39 CV, gốc đứng yên, tweak giữ, Duplicate trùng khít, kéo Guide sóng chạy theo, lưu mở lại khớp; giữ độ dài: sợi 8.16 so với 8.03 không sóng (tắt: 9.63). Hàm `styled_points`: xoắn đúng bán kính kể cả trục cong, sóng nằm trong một mặt phẳng, giữ độ dài đúng 10.0. 2000 Curve dày CV: kéo ô 0.86 giây mỗi bước, kéo Guide 0.39 giây, thả ô và tăng CV 1.07 giây. Maya có giao diện: có đủ ô, chọn Curve thì ô đọc từ node, undo trả `curlRadius` về 0.
+- Align To Guides (mayapy): lò xo 41 CV giữ xoắn (độ lệch quanh trục 0.19..0.34 trước, 0.19..0.40 sau), trục quay theo Guide, curve 5 CV vẫn uốn theo Guide, Curve Generate không đổi, undo một bước, Preserve Hair Length 9.256 so với 9.266. Maya có giao diện: không còn nút Random Flip UV.
+- Bố cục: Maya có giao diện thấy 6 mục đúng thứ tự, một nút Guide Mode có menu Clear Guides, nút Duplicate, không còn ô Curve CVs.
 
 ## Việc chưa xong
 
-- **Người dùng thử lại bản mới nhất**: Guide Mode, soft selection, rebuild ở chế độ CV, chấm tắt ngay khi thả ở chế độ Object (mở lại cửa sổ tool bằng nút shelf là đủ). Chưa kiểm chứng bằng thao tác chuột thật: kéo slider, colorSliderGrp, chấm bám theo CV khi kéo bằng move tool.
-- Chưa thử bằng chuột thật: các bản sửa Grab Guide cuối cùng (vòng brush đổi cỡ theo thời gian thực, sửa ValueError, kéo theo đường curve và lọc che khuất), Shift relax, phạm vi theo vùng chọn, Ctrl / Ctrl + Shift quét chọn (`getModifiers` khi bấm thật cần người dùng xác nhận). Double-click ô tool trên Toolbox để mở Tool Settings cũng chưa thử bằng chuột thật. Các phần này (cả icon, Tool Settings) chưa commit.
-- Có thể thêm lựa chọn phạm vi bút Screen/World (hình cầu 3D) nếu người dùng muốn.
-- Người dùng thử Paint Mask, Import Image, menu Mask Tools (popupMenu chuột trái trên nút chưa bấm thử thật), Generate, Apply, khoá curve khi Guide Mode ON bằng chuột thật (click xuyên curve Reference tới Guide chưa thử bằng chuột). Phần Generate chưa commit.
-- Có thể thêm sau: hiện Mask khi không ở tool tô, nhiều Mask, Mask cho độ dài, lấy mẫu ảnh trực tiếp tại gốc Curve (độ phân giải cao hơn số đỉnh).
+- Người dùng thử Wave & Curl bằng chuột thật (giá trị mặc định, cỡ slider có hợp với cỡ đầu thật không).
+- Người dùng thử bằng chuột thật: Duplicate, mục 4 Edit Curves (ô CVs trên Curve thường và Curve Generate có chỉnh tay), mục Display, Rebind, Grab trên Curve thường, Curve bám Guide, Generate, Apply, Mask Tools.
+- Commit lên `dev_guide` khi người dùng bảo.
+- Có thể thêm cho Wave & Curl: thông số theo từng Guide (trộn theo trọng số), Mask độ xoăn, nút giảm số CV về mức cần thiết.
+- Có thể thêm: nút tách Curve khỏi Guide, Curve bám khi Proxy biến dạng, tweak xoay theo dáng Guide, scrollLayout cho cửa sổ, hiện Mask ngoài tool tô, nhiều Mask, Mask độ dài, tự Rebind sau khi dời Guide duplicate.
 - Tạo card.
 
 ## Cách đã thử nhưng thất bại
 
-- Copilot viết Create Guide: `x, y = cmds.draggerContext(..., anchorPoint=True)` lỗi vì lệnh trả về 3 số, `try/except` nuốt lỗi. Đã sửa.
-- Copilot dùng `space='screen'` và `M3dView.viewToWorld` theo pixel: lệch khi Windows scale màn hình. Thay bằng `space='world'`, `projection='viewPlane'` và tia từ camera (`_mouse_ray`).
-- Ý người dùng về chấm CV đã hiểu sai 2 lần: (1) chấm ở mọi CV khi chọn cả curve ở chế độ Object; (2) chỉ chấm ở CV đang chọn. Ý đúng: chấm ở mọi CV khi ở chế độ Control Vertex, CV chọn đổi màu.
-- Chấm bằng cube nhỏ bật `displayVertices`: VP2 vẽ vertex bằng màu chung trong Preferences, không theo `overrideColorRGB`, gán `initialShadingGroup` cũng không đổi. Đã chuyển sang plugin.
-- Chỉ bật lại hilite sau rebuild: Guide vẫn mất chế độ CV vì `selectType -ocm -cv` bị tắt. Phải bật lại cả kiểu chọn.
-- Kiểu Reference và Template đều làm Guide mất màu (xám). Người dùng chấp nhận Reference cho Guide Mode OFF.
+- Copilot viết Create Guide: `x, y = cmds.draggerContext(..., anchorPoint=True)` lỗi vì trả 3 số; `space='screen'` và `viewToWorld` theo pixel lệch khi Windows scale. Đã thay bằng `space='world'`, `projection='viewPlane'` và tia từ camera.
+- Hiểu sai ý chấm CV 2 lần. Ý đúng: chấm ở mọi CV khi ở chế độ Control Vertex, CV chọn đổi màu.
+- Chấm bằng cube nhỏ bật `displayVertices`: VP2 không theo màu override, đã chuyển sang plugin.
+- Chỉ bật lại hilite sau rebuild không đủ, phải bật lại cả `selectType -ocm -cv`.
+- `MFnTypedAttribute.indexMatters = True` trên attr mảng typed lỗi `kInvalidParameter`: bỏ đi.
+- `MFnNurbsCurve.setCVPositions` trên curve có history làm mất tweak các CV khác.
+- Ghi tweak trước khi shape tính lại số CV mới: ghi rơi nhầm vào CV cuối. Phải `getAttr spans` trước.
+- Script thử có chữ tiếng Việt chạy qua `exec(open().read())` trong maya.exe lỗi im lặng; ghi file kết quả tiếng Việt bằng `open(..., 'w')` lỗi cp1252, phải dùng `io.open(..., encoding='utf-8')`.
+- Script thử: `cmds.arclen` tự ghi một bước undo không tên, gọi giữa thao tác và `cmds.undo()` làm tưởng undo hỏng. Trong Maya có giao diện, mỗi hàm gọi qua `evalDeferred` là một bước undo (`__main__.stepX`) bọc mọi chunk bên trong, và `select` cũng vào undo.
+- Script Python sửa file bằng `t.index(chuỗi)`: chuỗi xuất hiện sớm hơn ở chỗ khác (ví dụ trong hàm phụ) thì cắt nhầm đoạn. Luôn kiểm tra `t.count(chuỗi) == 1` trước khi cắt.
 
 ## Lỗi còn tồn / rủi ro
 
-- `cmds.ls('*.isHairFlowGuide')` chỉ tìm ở namespace gốc (quy ước cũ).
-- `get_new_guide_length` duyệt mọi guide mỗi lần click; Guide Mode OFF thì mỗi lần đổi vùng chọn duyệt mọi guide: vài trăm guide vẫn ổn.
-- Undo/redo nhiều lần rebuild liên tiếp chỉ nhớ hilite của lần rebuild gần nhất.
-- Chấm là locator: Show > Locators tắt hoặc đang Isolate Select thì chấm không hiện.
-- Bản Maya cũ không có `lineWidth`, `hiddenInOutliner`: code kiểm tra trước khi dùng. Plugin cần API 2.0 có `MPxDrawOverride` (Maya 2016+); `beginDrawable(kNonSelectable)`, `beginDrawInXray` có dự phòng.
+- Wave & Curl: biên độ, bán kính theo đơn vị scene và số sóng tính trên cả sợi (sợi ngắn sóng dày hơn). Kéo ô trên 2000 Curve dày CV khoảng 0.9 giây mỗi bước (không chọn gì). Số CV đã tăng không tự giảm khi tắt sóng. Scene đang mở có node bản cũ thì phải mở lại scene (1.1: chưa có sóng; 1.2: chưa đổi riêng từng Curve). Không chọn gì thì ô tác động cả các group đã Apply.
+
+- Scene lưu bằng plugin 1.3 có `curveStyles` (7 phần tử mỗi Curve) mở bằng 1.4 sẽ đọc lệch thông số riêng (chỉ có ở scene thử của Claude, người dùng chưa dùng 1.3). Curve làm tâm lọn thì không đổi khi bật Clump (đúng thiết kế). Lọn chia theo khoảng cách gốc, chưa có thanh seed để đổi cách chia.
+- `cmds.ls('*.isHairFlowGuide')` chỉ tìm ở namespace gốc.
+- Undo Rebind trả đúng dáng nhưng `inGuides` có thể còn phần tử rỗng ở chỉ số cuối (vô hại).
+- Kéo ô CVs trên rất nhiều Curve Generate hơi chậm (2000 Curve khoảng 0.4 giây mỗi bước).
+- Cửa sổ không có scrollLayout: mở hết các mục thì mục Display có thể bị khuất.
+- Máy chưa từng nạp `MT_HairFollow` mà mở scene có Curve Generate thì node thành unknown, Curve rỗng cho tới khi mở tool rồi mở lại scene. Scene đang mở có node của bản 1.0 thì ô CVs và Duplicate trên Curve Generate bị bỏ qua cho tới khi mở scene mới.
+- Bỏ tick "Áp màu..." trả cả curve người dùng tự đặt màu về mặc định; bật thì áp cả curve không phải tóc.
+- Undo/redo nhiều lần rebuild liên tiếp chỉ nhớ hilite của lần gần nhất. Chấm là locator: tắt Show > Locators hoặc Isolate Select thì không hiện.
+- Bản Maya cũ không có `lineWidth`, `hiddenInOutliner`, `MPlug.isDestination`: code có kiểm tra hoặc dự phòng. Plugin cần `MPxDrawOverride` (Maya 2016+). Chưa chạy thử bằng Python 2.7.
 
 ## Bước tiếp theo
 
-1. Người dùng thử Shift relax và Grab Guide bằng chuột thật, sửa nếu còn lỗi, rồi commit khi người dùng bảo.
-2. Khi xong phần Guide: merge `dev_guide` vào `main` nếu người dùng đồng ý.
-3. Người dùng thử Generate Curves theo Mask, chỉnh theo phản hồi, commit khi người dùng bảo.
-4. Hỏi hướng tạo card (dùng code backup làm nền hay viết lại).
+1. Làm card: hỏi người dùng hướng làm (dùng `hair_guide_cards.py`, `hairCardCurve.py` trong backup làm nền hay viết lại), card dựng từ Curve thường hay Curve Generate, có bám Guide không, UV, độ rộng, số đoạn.
+2. Người dùng vẫn cần thử bằng chuột thật (khởi động lại Maya để nạp `MT_HairFollow` 1.4): Clump, Wave & Curl theo vùng chọn, Align To Guides, Duplicate, ô CVs, Rebind, mục Display; sửa theo phản hồi.
+3. Hỏi merge `dev_guide` vào `main` khi người dùng muốn (commit không thêm dòng Co-Authored-By).
+
+## Git
+
+- `main`: `43ca675` (launcher + bộ cài), đã push.
+- `dev_guide` (nối `origin/dev_guide`): `ace1626` Create Guide; `59e8d34` hiển thị Guide, Guide Mode, rebuild, Grab; `eb7935e` Generate theo Mask, Apply, khoá curve thường. Đã push. Phiên 2026-12-18/19 (Generate bám Guide, Rebind, Duplicate, ô CVs, Display, Wave & Curl, Clump, Align To Guides) đã commit và push lên `dev_guide` ngày 2026-12-19.
+- `backup_before_restart_20261217_220151/` và `SceneTest/` là untracked, không commit.
 
 ## Quy ước cần nhớ
 
 - Trả lời tiếng Việt, gọi người dùng "anh yêu", tự xưng "thần thiếp".
-- Code Maya tương thích Python 2.7 và 3.x, file có `# -*- coding: utf-8 -*-`, comment tiếng Việt có dấu. File UI `MT_HairTools.py` dùng CRLF, giữ nguyên khi sửa.
-- Thử không cần giao diện: `PYTHONIOENCODING=utf-8 "/c/Program Files/Autodesk/Maya2023/bin/mayapy.exe"` với `maya.standalone`.
-- Thử có giao diện: `maya.exe -noAutoloadPlugins -command "python(\"exec(open('<script>').read())\")"`. Script thử viết trong scratchpad, **chỉ dùng chữ ASCII** (`open().read()` đọc bằng cp1252, có tiếng Việt là lỗi mà không báo). Nối các bước bằng `evalDeferred` hoặc `QTimer.singleShot`, cuối gọi `cmds.quit(force=True)` (không dùng `os._exit`, process sẽ kẹt). Chụp viewport bằng `cmds.playblast(format='image', offScreen=True, ...)` (playblast tạo 1 bước undo trống, đừng chụp ngay trước khi thử undo). Click chọn giả lập bằng `om.MGlobal.selectFromScreen` với toạ độ từ `M3dView.worldToView`. Chụp cửa sổ tool bằng `QWidget.grab()`. Lệnh chạy `maya.exe` thỉnh thoảng trả 127 hoặc 1, chạy lại là được.
-- Lỗi Python trong plugin vẽ (prepareForDraw) chỉ in ra Script Editor, không lọt vào log của script thử; `scriptEditorInfo -historyFilename` cũng không ghi ra ngay. Muốn bắt lỗi thì gọi thẳng hàm của plugin (nạp file bằng `importlib.util.spec_from_file_location` trong mayapy).
-- Script thử dùng chung prefs với Maya của người dùng: trả optionVar, softSelect về như cũ. Chỉ tắt process Maya mình mở (người dùng thường đang mở một Maya khác).
+- Code Maya tương thích Python 2.7 và 3.x, file có `# -*- coding: utf-8 -*-`, comment tiếng Việt có dấu. `MT_HairTools.py` dùng CRLF: sửa bằng Python đọc `newline=''`, chuẩn hoá về `\n` rồi ghi lại `\r\n` (sed của Git Bash có thể bỏ `\r`).
+- Thử không giao diện: `PYTHONIOENCODING=utf-8 "/c/Program Files/Autodesk/Maya2023/bin/mayapy.exe"` với `maya.standalone`.
+- Thử có giao diện: `maya.exe -noAutoloadPlugins -command "python(\"exec(open('<script>').read())\")"`, script trong scratchpad chỉ dùng chữ ASCII, ghi kết quả bằng `io.open(..., encoding='utf-8')`. Nối bước bằng `evalDeferred`, cuối `cmds.file(new=True, force=True)` rồi `cmds.quit(force=True)`. Bọc lệnh bằng `timeout`; `maya.exe` thỉnh thoảng trả 127, chạy lại là được.
+- Script thử dùng chung prefs với Maya của người dùng: lưu và trả lại mọi optionVar đã đổi (chưa có thì xoá). Chỉ tắt process Maya mình mở.
+- Lỗi Python trong plugin vẽ chỉ in ra Script Editor; muốn bắt thì gọi thẳng hàm plugin trong mayapy.
 - Tài liệu không dùng dấu chấm giữa (U+00B7).

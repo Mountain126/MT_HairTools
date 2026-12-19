@@ -17,18 +17,21 @@ from SourceCode.Logic import guide_tool
 from SourceCode.Logic import guide_grab
 from SourceCode.Logic import guide_tool_settings
 from SourceCode.Logic import hair_generate
+from SourceCode.Logic import curve_duplicate
 if sys.version_info[0] < 3:
     reload(guide_display)
     reload(guide_tool)
     reload(guide_grab)
     reload(guide_tool_settings)
     reload(hair_generate)
+    reload(curve_duplicate)
 else:
     __import__('importlib').reload(guide_display)
     __import__('importlib').reload(guide_tool)
     __import__('importlib').reload(guide_grab)
     __import__('importlib').reload(guide_tool_settings)
     __import__('importlib').reload(hair_generate)
+    __import__('importlib').reload(curve_duplicate)
 
 # ==========================================
 # CÁC HÀM TOÁN HỌC & TIỆN ÍCH BỔ TRỢ
@@ -257,9 +260,26 @@ def create_guide():
     guide_tool.start_tool(get_proxy_mesh)
 
 def grab_guide():
-    _ensure_guide_edit_mode()
+    # Không đổi chế độ Guide: bật thì uốn Guide, tắt thì uốn Curve thường
     guide_tool_settings.install()
     guide_grab.start_tool(get_proxy_mesh)
+
+def duplicate_curves():
+    """Duplicate các curve đang chọn, giữ thuộc tính: Guide vẫn là Guide, Curve Generate
+    vẫn bám Guide (code ở curve_duplicate.py)."""
+    copies, guides, follows, plains = curve_duplicate.duplicate_curves()
+    if not copies:
+        return cmds.warning(u"Hãy chọn Guide (Guide Mode ON) hoặc Curve (Guide Mode OFF) để duplicate.")
+    parts = []
+    if guides: parts.append(u"{} Guide".format(guides))
+    if follows: parts.append(u"{} Curve bám Guide".format(follows))
+    if plains: parts.append(u"{} Curve".format(plains))
+    text = u"Đã duplicate " + u", ".join(parts) + u" (nằm đúng chỗ curve gốc, đang được chọn)"
+    om2.MGlobal.displayInfo(text)
+    try:
+        cmds.inViewMessage(assistMessage=text, position='midCenter', fade=True, fadeStayTime=1500)
+    except (RuntimeError, TypeError):
+        pass
 
 def change_grab_radius(value, source='mt_grab_radius'):
     value = guide_grab.set_radius(value)
@@ -278,13 +298,29 @@ def set_grab_option(key, state, source=None):
     guide_display.sync_controls(key, bool(state), skip=(source,))
 
 def set_guide_edit_mode(state):
-    # Tắt chế độ Guide thì thoát luôn Create Guide và Grab Guide, không cho chỉnh Guide
+    # Tắt chế độ Guide thì thoát luôn Create Guide. Grab vẫn giữ, chỉ đổi đối tượng:
+    # bật chế độ Guide thì uốn Guide, tắt thì uốn Curve thường
     if not state:
         if guide_tool.exit_tool():
             om2.MGlobal.displayInfo(u"Đã thoát Create Guide.")
-        if guide_grab.exit_tool():
-            om2.MGlobal.displayInfo(u"Đã thoát Grab Guide.")
     guide_display.set_edit_guides(state)
+    if guide_grab.is_tool_active():
+        guide_grab.show_target_message()
+
+def change_curve_color(color):
+    guide_display.change_curve_color(color)
+
+def change_curve_width(value):
+    guide_display.change_curve_width(value)
+
+def set_curve_style(state):
+    guide_display.set_curve_style(state)
+
+def set_curve_show_dots(state):
+    guide_display.set_curve_show_dots(state)
+
+def change_curve_dot_setting(key, value):
+    guide_display.change_curve_dot_setting(key, value)
 
 def guide_edit_mode():
     return guide_display.editing_guides()
@@ -295,12 +331,13 @@ def rebuild_guides_drag(value):
 def rebuild_guides_change(value):
     guide_tool.rebuild_change(value)
 
-def selected_guide_cv_count():
-    """Số CV của Guide chọn sau cùng; không chọn Guide nào hoặc đang kéo rebuild thì None."""
+def selected_curve_cv_count():
+    """Số CV của curve chọn sau cùng (Guide khi bật Guide Mode, Curve thường khi tắt);
+    không chọn curve nào hoặc đang kéo rebuild thì None."""
     if guide_tool.is_rebuilding():
         return None
-    guides = guide_tool.selected_guides()
-    return guide_tool.cv_count(guides[-1]) if guides else None
+    curve = guide_tool.last_selected_curve()
+    return guide_tool.cv_count(curve) if curve else None
 
 def change_guide_width(value):
     guide_display.change_width(value)
@@ -325,11 +362,21 @@ def get_guide_display_setting(key):
 
 def start_guide_display():
     guide_display.start()
+    # Nạp sẵn plugin Curve bám Guide (kèm autoload) để mở scene có Curve đã Generate là chạy
+    try:
+        hair_generate.load_follow_plugin()
+    except RuntimeError as e:
+        cmds.warning(u"{}".format(e))
 
 def clear_guides():
     for g in cmds.ls('*.isHairFlowGuide', objectsOnly=True):
         shapes = cmds.listRelatives(g, shapes=True, type='nurbsCurve', fullPath=True)
         if shapes:
+            # Guide đang bị ẩn (Guide Mode tắt) thì hiện lại, nếu không lúc áp kiểu Curve
+            # thường bật overrideEnabled lên thì curve vẫn bị ẩn
+            for attr, value in (("overrideVisibility", 1), ("overrideDisplayType", 0)):
+                if cmds.getAttr(shapes[0] + "." + attr, settable=True):
+                    cmds.setAttr(shapes[0] + "." + attr, value)
             cmds.setAttr(shapes[0] + ".overrideEnabled", 0)
             # Bỏ màu RGB của Guide, nếu không curve bị khoá rồi mở khoá sẽ hiện lại màu Guide
             if cmds.attributeQuery("overrideRGBColors", node=shapes[0], exists=True):
@@ -338,7 +385,9 @@ def clear_guides():
             if cmds.attributeQuery("lineWidth", node=shapes[0], exists=True):
                 cmds.setAttr(shapes[0] + ".lineWidth", -1)
         cmds.deleteAttr(g + ".isHairFlowGuide")
-    # Guide vừa bỏ thẻ thành curve thường: chế độ Guide đang bật thì khoá luôn
+    # Guide vừa bỏ thẻ thành curve thường: áp kiểu hiển thị Curve, chế độ Guide đang bật
+    # thì khoá luôn
+    guide_display.apply_curve_style()
     guide_display.apply_curve_lock()
     guide_display.update()
     om2.MGlobal.displayInfo(u"Đã xoá Guides.")
@@ -556,73 +605,6 @@ def randomize_curves(rot_intensity=0.5, move_radius=0.1):
                 
     om2.MGlobal.displayInfo(u"Đã Random Transform Curves (Move: {}, Rot: {})".format(move_radius, rot_intensity))
 
-def random_flip_uv():
-    raw_sel = cmds.ls(selection=True, long=True)
-    if not raw_sel: 
-        return cmds.warning(u"Hãy chọn các Curve để Random Flip UV.")
-    
-    # 1. Lọc lấy danh sách các Curve hợp lệ từ vùng chọn
-    curves = []
-    for item in raw_sel:
-        base_node = item.split(".")[0]
-        if cmds.nodeType(base_node) == 'nurbsCurve':
-            parents = cmds.listRelatives(base_node, parent=True, fullPath=True)
-            if parents: curves.append(parents[0])
-        else:
-            shapes = cmds.listRelatives(base_node, shapes=True, type='nurbsCurve', fullPath=True)
-            if shapes: curves.append(base_node)
-            
-    curves = list(set(curves))
-    if not curves:
-        return cmds.warning(u"Không tìm thấy NURBS Curve hợp lệ từ vùng chọn.")
-        
-    # 2. Lấy ngẫu nhiên 50% số lượng curve
-    num_to_flip = len(curves) // 2
-    if num_to_flip == 0 and len(curves) == 1:
-        # Nếu người dùng chỉ chọn 1 sợi, random 50/50 cơ hội lật
-        if random.random() > 0.5: num_to_flip = 1
-        
-    if num_to_flip == 0:
-        return om2.MGlobal.displayInfo(u"Không có Mesh nào được lật (Xác suất 50%).")
-        
-    curves_to_flip = random.sample(curves, num_to_flip)
-    
-    # 3. Tìm các Mesh nằm chung Group (cùng cấp cha) với các Curve đã chọn
-    meshes_to_flip = []
-    for crv in curves_to_flip:
-        parent_group = cmds.listRelatives(crv, parent=True, fullPath=True)
-        if not parent_group: continue
-        
-        # Quét tất cả các anh em (siblings) trong cùng 1 Group cha
-        siblings = cmds.listRelatives(parent_group[0], children=True, fullPath=True) or []
-        for sib in siblings:
-            if sib == crv: continue
-            
-            # Kiểm tra nếu sibling này là Transform chứa Mesh (geoCard)
-            shapes = cmds.listRelatives(sib, shapes=True, type='mesh', fullPath=True)
-            if shapes:
-                # Chỉ lấy mesh hiển thị (Bỏ qua intermediate objects ẩn sinh ra do Lattice/Twist)
-                for shp in shapes:
-                    if not cmds.getAttr(shp + ".intermediateObject"):
-                        meshes_to_flip.append(sib)
-                        break
-                        
-    meshes_to_flip = list(set(meshes_to_flip))
-    
-    if not meshes_to_flip:
-        return cmds.warning(u"Không tìm thấy Mesh (geoCard) nào chung Group với các Curve được chọn.")
-        
-    # 4. Thực hiện lật UV chiều ngang (Horizontal) tại tâm local
-    for mesh in meshes_to_flip:
-        try:
-            # .map[*] nhắm vào toàn bộ UV, flipType=0 (Horizontal), local=True (Lật tại tâm của chính mảng UV đó)
-            cmds.polyFlipUV(mesh + ".map[*]", flipType=0, local=True)
-        except Exception as e:
-            pass # Bỏ qua nếu mesh gặp lỗi lịch sử node
-            
-    om2.MGlobal.displayInfo(u"Đã Random Flip UV ngẫu nhiên 50% số lượng ({} Mesh được lật ngang).".format(len(meshes_to_flip)))
-    cmds.select(raw_sel) # Trả lại vùng chọn ban đầu để thao tác tiếp
-
 # ---- Density Mask và Generate Curves (code ở hair_generate.py) ----
 def _mask_proxy():
     """Shape của Proxy để tô Mask, chưa Set Proxy thì cảnh báo và trả về None."""
@@ -694,13 +676,15 @@ def generate_curves(count=None, cvs=None, length_random=None):
     shape = get_proxy_mesh()
     if not shape: return
     if count is None: count = guide_display.get_setting('genCount')
-    if cvs is None: cvs = guide_display.get_setting('genCVs')
+    # Số CV dùng chung ô CVs (cũng là số CV của Guide cắm mới)
+    if cvs is None: cvs = guide_display.get_setting('guideCVs')
     if length_random is None: length_random = guide_display.get_setting('genLengthRandom')
     try:
         # Chế độ Guide bật thì Curve thường bị khoá, không chọn Curve mới
         group, curves, replaced = hair_generate.generate(
             shape, count, cvs, length_random / 100.0,
-            select=not guide_display.editing_guides())
+            select=not guide_display.editing_guides(),
+            style=hair_generate.style_from_settings())
     except hair_generate.MaskMissing:
         return _warn_mask_missing()
     except RuntimeError as e:
@@ -750,13 +734,318 @@ def discard_generated_curves():
         return om2.MGlobal.displayInfo(u"Không có Curve xem thử nào.")
     om2.MGlobal.displayInfo(u"Đã xoá {} Curve xem thử.".format(count))
 
+def rebind_generated_curves():
+    """Gắn lại Curve Generate với các Guide hiện có (sau khi thêm, dời gốc hoặc xoá Guide).
+
+    Đang chọn Curve Generate (hoặc group của chúng) thì chỉ gắn lại các lần Generate đó,
+    không chọn thì mọi Curve Generate trong scene.
+    """
+    if not cmds.ls(type=hair_generate.FOLLOW_NODE):
+        return cmds.warning(u"Chưa có Curve Generate nào bám Guide trong scene.")
+    nodes = hair_generate.selected_follow_nodes() or None
+    scope = u"các Curve đang chọn" if nodes else u"mọi Curve Generate"
+    edited, changed, guide_count = hair_generate.rebind(nodes)
+    if not guide_count:
+        return cmds.warning(u"Chưa có Guide nào để gắn Curve vào.")
+    if not changed:
+        text = u"Rebind ({}): không Curve nào cần đổi Guide.".format(scope)
+    else:
+        text = u"Rebind ({}): {} Curve gắn lại theo {} Guide.".format(scope, changed, guide_count)
+    om2.MGlobal.displayInfo(text)
+    try:
+        cmds.inViewMessage(assistMessage=text, position='midCenter', fade=True, fadeStayTime=1500)
+    except (RuntimeError, TypeError):
+        pass
+
 def set_generate_setting(key, value):
     guide_display.set_setting(key, value)
 
+# Ô sóng, xoắn đang kéo: undo chunk đang mở, nơi đang đổi [(node, chỉ số Curve hoặc None)]
+# và mảng curveStyles của từng node (đọc một lần khi bắt đầu kéo)
+_STYLE_DRAG = {'chunk': False, 'targets': None, 'arrays': {}}
+
+def _style_value(key, value):
+    """Trả về (attr trên node, giá trị theo đơn vị của node) của một ô sóng, xoắn, clump.
+    Chỉ lưu thiết lập với khoá trong STYLE_SAVED_KEYS (ô tick Giữ độ dài); các ô số không
+    lưu để Generate luôn ra Curve thẳng."""
+    if key in hair_generate.STYLE_SAVED_KEYS:
+        guide_display.set_setting(key, value)
+    for k, attr, factor in hair_generate.STYLE_ATTRS:
+        if k == key:
+            return attr, (bool(value) if factor is None else float(value) * factor)
+    raise KeyError(key)
+
+def _style_targets():
+    """Nơi cần đổi sóng, xoắn, clump: Curve Generate đang chọn, không chọn thì mọi Curve
+    Generate. Bỏ node của plugin cũ (chưa có đủ attr) và báo một lần."""
+    targets = []
+    old = 0
+    for node, indices in hair_generate.style_targets():
+        if hair_generate.has_curve_styles(node):
+            targets.append((node, indices))
+        else:
+            old += 1
+    if old:
+        cmds.warning(u"Bỏ qua {} lần Generate tạo bằng plugin cũ: mở lại scene (hoặc khởi động "
+                     u"lại Maya) để dùng sóng, xoắn, clump.".format(old))
+    return targets
+
+def _write_style_targets(targets, attr, node_value):
+    """Ghi một thông số sóng, xoắn lên mọi nơi đang đổi (dùng lại mảng curveStyles đã đọc)."""
+    arrays = _STYLE_DRAG['arrays']
+    for node, indices in targets:
+        if not cmds.objExists(node):
+            continue
+        arrays[node] = hair_generate.write_style(node, indices, attr, node_value,
+                                                 arrays.get(node))
+
+def curve_style_drag(key, value):
+    """Đang kéo ô sóng, xoắn: đổi dáng ngay (chưa tăng số CV), gom cả lần kéo vào một undo."""
+    attr, node_value = _style_value(key, value)
+    if _STYLE_DRAG['targets'] is None:
+        _STYLE_DRAG['targets'] = _style_targets()
+        _STYLE_DRAG['arrays'] = {}
+    targets = _STYLE_DRAG['targets']
+    if not targets:
+        return
+    if not _STYLE_DRAG['chunk']:
+        cmds.undoInfo(openChunk=True, chunkName=hair_generate.STYLE_CHUNK)
+        _STYLE_DRAG['chunk'] = True
+    _write_style_targets(targets, attr, node_value)
+
+def curve_style_change(key, value):
+    """Thả ô sóng, xoắn (hoặc gõ số, bấm ô tick): ghi lần cuối, tăng số CV cho đủ thể hiện
+    sóng rồi đóng undo. Chỉ đổi Curve Generate đang chọn, không chọn thì mọi Curve Generate;
+    không có Curve Generate nào thì chỉ lưu cho lần Generate sau."""
+    attr, node_value = _style_value(key, value)
+    targets = _STYLE_DRAG['targets']
+    if targets is None:
+        targets = _style_targets()
+        _STYLE_DRAG['arrays'] = {}
+    _STYLE_DRAG['targets'] = None
+    raised = 0
+    try:
+        if targets:
+            if not _STYLE_DRAG['chunk']:
+                cmds.undoInfo(openChunk=True, chunkName=hair_generate.STYLE_CHUNK)
+                _STYLE_DRAG['chunk'] = True
+            selection = cmds.ls(selection=True, long=True) or []
+            _write_style_targets(targets, attr, node_value)
+            for node, indices in targets:
+                if cmds.objExists(node):
+                    raised += hair_generate.ensure_style_samples(node, indices)
+            if raised:
+                # Đổi số CV có thể làm mất CV đang chọn: chọn lại như cũ nếu được
+                guide_tool._restore_selection(selection, [])
+    finally:
+        _STYLE_DRAG['arrays'] = {}
+        if _STYLE_DRAG['chunk']:
+            _STYLE_DRAG['chunk'] = False
+            cmds.undoInfo(closeChunk=True)
+    if raised:
+        om2.MGlobal.displayInfo(u"Tăng số CV của {} Curve để thể hiện đủ sóng, xoắn.".format(raised))
+
+def curve_style_values():
+    """{khoá thiết lập: giá trị} để hiện lên các ô sóng, xoắn, clump: của Curve Generate chọn
+    đầu tiên (chọn group thì thông số chung của lần Generate đó). Không chọn thì thông số
+    chung của lần Generate mới nhất trong scene, chưa có thì giá trị mặc định (0)."""
+    link = hair_generate.first_selected_follow_curve()
+    values = None
+    if link:
+        node, index = link
+        if index is not None and not hair_generate.has_curve_styles(node):
+            index = None
+        values = hair_generate.settings_from_node(node, index)
+    else:
+        nodes = [n for n in cmds.ls(type=hair_generate.FOLLOW_NODE) or []
+                 if hair_generate.has_style_attrs(n)]
+        if nodes:
+            values = hair_generate.settings_from_node(nodes[-1])
+    if values is None:
+        values = hair_generate.style_settings()
+    return values
+
+ALIGN_CHUNK = 'MT_AlignToGuides'
+
+def _solve_linear(matrix, rhs):
+    """Giải hệ phương trình tuyến tính nhỏ matrix * x = rhs (rhs nhiều cột) bằng khử Gauss.
+    Trả về None nếu hệ suy biến."""
+    n = len(matrix)
+    cols = len(rhs[0])
+    a = [list(matrix[i]) + list(rhs[i]) for i in range(n)]
+    for i in range(n):
+        pivot = max(range(i, n), key=lambda r: abs(a[r][i]))
+        if abs(a[pivot][i]) < 1e-12:
+            return None
+        a[i], a[pivot] = a[pivot], a[i]
+        for r in range(n):
+            if r != i:
+                f = a[r][i] / a[i][i]
+                for c in range(i, n + cols):
+                    a[r][c] -= f * a[i][c]
+    return [[a[i][n + c] / a[i][i] for c in range(cols)] for i in range(n)]
+
+def _length_fractions(points):
+    """(tỉ lệ độ dài cộng dồn 0..1 tại từng điểm, tổng độ dài) của đường gấp khúc."""
+    lengths = [0.0]
+    for k in range(1, len(points)):
+        lengths.append(lengths[-1] + points[k - 1].distanceTo(points[k]))
+    total = lengths[-1]
+    if total < 1e-9:
+        count = max(len(points) - 1, 1)
+        return [k / float(count) for k in range(len(points))], 0.0
+    return [l / total for l in lengths], total
+
+def _fit_main_axis(points, ts):
+    """Hướng chính (trục) của curve: đường bậc thấp p(t) = gốc + c1.t + c2.t² + c3.t³ khớp
+    bình phương tối thiểu với các CV theo tỉ lệ độ dài t.
+
+    Sóng, xoắn từ khoảng một vòng trở lên bị lọc khỏi trục; dáng uốn chung (cong, chữ S)
+    vẫn nằm trong trục. Curve ít CV thì hạ bậc cho khỏi suy biến.
+    """
+    root = points[0]
+    degree = max(1, min(3, len(points) - 2))
+    matrix = [[sum(t ** (a + b + 2) for t in ts) for b in range(degree)] for a in range(degree)]
+    rhs = [[sum((t ** (a + 1)) * (p[c] - root[c]) for t, p in zip(ts, points)) for c in range(3)]
+           for a in range(degree)]
+    coeffs = _solve_linear(matrix, rhs)
+    if coeffs is None:
+        return [om2.MPoint(p) for p in points]
+    axis = []
+    for t in ts:
+        v = [0.0, 0.0, 0.0]
+        for a in range(degree):
+            f = t ** (a + 1)
+            for c in range(3):
+                v[c] += coeffs[a][c] * f
+        axis.append(om2.MPoint(root.x + v[0], root.y + v[1], root.z + v[2]))
+    return axis
+
+def _perpendicular(vec, tangent):
+    """Thành phần của vec vuông góc với tangent (đã chuẩn hoá), None nếu gần như song song."""
+    result = vec - tangent * (vec * tangent)
+    if result.length() < 0.1 * max(vec.length(), 1e-9):
+        return None
+    return result.normal()
+
+def _transport_frames(points, normal):
+    """Tiếp tuyến T và hai trục U, V vuông góc tại từng điểm của trục.
+
+    U bắt đầu theo pháp tuyến Proxy tại gốc rồi trượt dọc trục (parallel transport), giống
+    node mtHairFollow, nên chi tiết gắn theo hệ trục này không bị lật ở đoạn cong.
+    """
+    count = len(points)
+    tangents = []
+    for k in range(count):
+        vec = points[min(k + 1, count - 1)] - points[max(k - 1, 0)]
+        if vec.length() < 1e-9:
+            vec = om2.MVector(tangents[-1]) if tangents else om2.MVector(normal)
+        tangents.append(vec.normal())
+    u = None
+    for candidate in (normal, points[-1] - points[0], om2.MVector(1, 0, 0), om2.MVector(0, 1, 0)):
+        u = _perpendicular(om2.MVector(candidate), tangents[0])
+        if u is not None:
+            break
+    us, vs = [], []
+    for k in range(count):
+        if k:
+            u = _perpendicular(u, tangents[k])
+            if u is None:
+                u = us[-1]
+        us.append(u)
+        vs.append((tangents[k] ^ u).normal())
+    return tangents, us, vs
+
+def _driven_by_follow_node(transform):
+    """Curve Generate (shape nhận curve từ node mtHairFollow): đã bám Guide sẵn."""
+    for shape in cmds.listRelatives(transform, shapes=True, type='nurbsCurve', fullPath=True) or []:
+        if cmds.listConnections(shape + '.create', source=True, destination=False,
+                                type=hair_generate.FOLLOW_NODE):
+            return True
+    return False
+
+def _deform_keep_detail(pts, target_mat, target_Y, guide_dists, weights, preserve_len):
+    """Uốn hướng chính của curve theo dáng Guide, giữ sóng, xoắn của curve.
+
+    Tách curve thành trục chính (_fit_main_axis) và độ lệch của từng CV so với trục, tính
+    trong hệ trục trượt dọc trục. Trục mới lấy dáng trộn từ các Guide gần nhất (dài theo
+    Guide, hoặc dài bằng trục cũ khi preserve_len), rồi gắn lại độ lệch theo hệ trục mới.
+    Trả về vị trí mới của các CV (CV gốc giữ nguyên).
+    """
+    ts, _ = _length_fractions(pts)
+    axis = _fit_main_axis(pts, ts)
+    local = []
+    for t in ts:
+        vec = om2.MVector(0, 0, 0)
+        for (d, gd), w in zip(guide_dists, weights):
+            param = gd['fn'].findParamFromLength(gd['fn'].length() * t)
+            vec += om2.MVector(gd['fn'].getPointAtParam(param, om2.MSpace.kWorld) * gd['inv_mat']) * w
+        local.append(vec)
+    scale = 1.0
+    if preserve_len:
+        _, axis_len = _length_fractions(axis)
+        _, guide_len = _length_fractions([om2.MPoint(v) for v in local])
+        if guide_len > 1e-9:
+            scale = axis_len / guide_len
+    new_axis = [om2.MPoint(v * scale) * target_mat for v in local]
+    old_t, old_u, old_v = _transport_frames(axis, target_Y)
+    new_t, new_u, new_v = _transport_frames(new_axis, target_Y)
+    result = [om2.MPoint(pts[0])]
+    for k in range(1, len(pts)):
+        offset = pts[k] - axis[k]
+        result.append(new_axis[k]
+                      + new_t[k] * (offset * old_t[k])
+                      + new_u[k] * (offset * old_u[k])
+                      + new_v[k] * (offset * old_v[k]))
+    return result
+
+def _rotate_to_direction(cvs, pt0, target_X, target_Y, min_lift):
+    """Chỉ xoay cả curve quanh gốc cho hướng trung bình trùng hướng Guide, rồi nâng lên
+    tối thiểu min_lift độ so với bề mặt. Giữ nguyên dáng curve."""
+    num_cvs = len(cvs)
+    pts = [om2.MPoint(cmds.xform(cv, q=True, ws=True, t=True)) for cv in cvs]
+    v_sum = om2.MVector(0, 0, 0)
+    for i in range(1, num_cvs):
+        v_sum += pts[i] - pt0
+    current_X = get_safe_orthogonal((v_sum / (num_cvs - 1)).normal(), target_Y)
+    align_quat = om2.MQuaternion()
+    if target_X.length() > 1e-4 and current_X.length() > 1e-4:
+        dot_val = max(min(current_X * target_X, 1.0), -1.0)
+        if math.acos(dot_val) > 1e-4:
+            align_quat = om2.MQuaternion(math.acos(dot_val), (current_X ^ target_X).normal())
+    for i in range(1, num_cvs):
+        p = pt0 + (pts[i] - pt0).rotateBy(align_quat)
+        cmds.xform(cvs[i], ws=True, t=(p.x, p.y, p.z))
+
+    pts = [om2.MPoint(cmds.xform(cv, q=True, ws=True, t=True)) for cv in cvs]
+    v_sum = om2.MVector(0, 0, 0)
+    for i in range(1, num_cvs):
+        v_sum += pts[i] - pt0
+    final_dir = (v_sum / (num_cvs - 1)).normal()
+    dot_product = max(min(final_dir * target_Y, 1.0), -1.0)
+    if math.asin(dot_product) < math.radians(min_lift):
+        axis = final_dir ^ target_Y
+        if axis.length() < 1e-5:
+            axis = (om2.MVector(1, 0, 0) if abs(target_Y * om2.MVector(1, 0, 0)) < 0.99
+                    else om2.MVector(0, 1, 0) ^ target_Y).normal()
+        else:
+            axis.normalize()
+        lift_quat = om2.MQuaternion(math.radians(min_lift) - math.asin(dot_product), axis)
+        for i in range(1, num_cvs):
+            p = pt0 + (pts[i] - pt0).rotateBy(lift_quat)
+            cmds.xform(cvs[i], ws=True, t=(p.x, p.y, p.z))
+
 def align_and_deform_curves(match_shape=True, preserve_len=False, blend=2.0, min_lift=15.0):
+    """Định hướng lại các Curve đang chọn theo các Guide gần gốc nhất.
+
+    match_shape: uốn hướng chính của Curve theo dáng Guide, giữ sóng, xoắn của Curve
+    (_deform_keep_detail); tắt thì chỉ xoay cả Curve quanh gốc (_rotate_to_direction).
+    preserve_len: trục mới dài bằng trục cũ thay vì dài theo Guide.
+    Curve Generate bị bỏ qua (đã bám Guide qua node mtHairFollow). Cả lần chạy là một bước undo.
+    """
     raw_sel = cmds.ls(selection=True, long=True)
     if not raw_sel: return cmds.warning(u"Không có curve mục tiêu nào được chọn.")
-    
+
     curves = []
     all_nodes = cmds.listRelatives(raw_sel, allDescendents=True, fullPath=True) or []
     all_nodes.extend(raw_sel)
@@ -765,9 +1054,12 @@ def align_and_deform_curves(match_shape=True, preserve_len=False, blend=2.0, min
             parent = cmds.listRelatives(obj, parent=True, fullPath=True)[0]
             if not cmds.attributeQuery("isHairFlowGuide", node=parent, exists=True): curves.append(parent)
     curves = list(set(curves))
+    skipped = [c for c in curves if _driven_by_follow_node(c)]
+    curves = [c for c in curves if c not in skipped]
+    if skipped:
+        cmds.warning(u"Bỏ qua {} Curve Generate: các Curve này đã bám Guide sẵn (dùng Rebind nếu cần "
+                     u"gắn lại với Guide).".format(len(skipped)))
     if not curves: return
-    try: cmds.makeIdentity(curves, apply=True, t=1, r=1, s=1, n=0)
-    except: pass
 
     proxy_shape = get_proxy_mesh()
     if not proxy_shape: return
@@ -788,65 +1080,41 @@ def align_and_deform_curves(match_shape=True, preserve_len=False, blend=2.0, min
         g_matrix = om2.MMatrix([X_axis.x, X_axis.y, X_axis.z, 0.0, Y_axis.x, Y_axis.y, Y_axis.z, 0.0, Z_axis.x, Z_axis.y, Z_axis.z, 0.0, pt0.x, pt0.y, pt0.z, 1.0])
         guide_data.append({'fn': g_fn, 'pt0': pt0, 'tangent': X_axis, 'inv_mat': g_matrix.inverse()})
 
-    for crv in curves:
-        cvs = cmds.ls("{}.cv[*]".format(crv), flatten=True)
-        num_cvs = len(cvs)
-        if num_cvs < 2: continue
-        pt0 = om2.MPoint(cmds.xform(cvs[0], query=True, ws=True, t=True))
-        normal, _ = mesh_fn.getClosestNormal(pt0, om2.MSpace.kWorld)
-        target_Y = normal.normal()
+    cmds.undoInfo(openChunk=True, chunkName=ALIGN_CHUNK)
+    try:
+        try: cmds.makeIdentity(curves, apply=True, t=1, r=1, s=1, n=0)
+        except Exception: pass
+        for crv in curves:
+            cvs = cmds.ls("{}.cv[*]".format(crv), flatten=True)
+            num_cvs = len(cvs)
+            if num_cvs < 2: continue
+            pt0 = om2.MPoint(cmds.xform(cvs[0], query=True, ws=True, t=True))
+            normal, _ = mesh_fn.getClosestNormal(pt0, om2.MSpace.kWorld)
+            target_Y = normal.normal()
 
-        guide_dists = sorted([(pt0.distanceTo(gd['pt0']), gd) for gd in guide_data], key=lambda x: x[0])[:3]
-        total_w = sum(1.0 / (math.pow(d, blend) + 1e-5) for d, _ in guide_dists)
-        blend_X = om2.MVector(0,0,0)
-        for d, gd in guide_dists: blend_X += gd['tangent'] * ((1.0 / (math.pow(d, blend) + 1e-5)) / total_w)
-            
-        target_X, target_Z = get_safe_orthogonal(blend_X, target_Y), (get_safe_orthogonal(blend_X, target_Y) ^ target_Y).normal()
+            guide_dists = sorted([(pt0.distanceTo(gd['pt0']), gd) for gd in guide_data], key=lambda x: x[0])[:3]
+            raw_weights = [1.0 / (math.pow(d, blend) + 1e-5) for d, _ in guide_dists]
+            total_w = sum(raw_weights)
+            weights = [w / total_w for w in raw_weights]
+            blend_X = om2.MVector(0, 0, 0)
+            for (d, gd), w in zip(guide_dists, weights): blend_X += gd['tangent'] * w
 
-        if match_shape:
-            target_mat = om2.MMatrix([target_X.x, target_X.y, target_X.z, 0.0, target_Y.x, target_Y.y, target_Y.z, 0.0, target_Z.x, target_Z.y, target_Z.z, 0.0, pt0.x, pt0.y, pt0.z, 1.0])
-            orig_pts = [om2.MPoint(cmds.xform(cv, q=True, ws=True, t=True)) for cv in cvs]
-            orig_len = sum(orig_pts[i-1].distanceTo(orig_pts[i]) for i in range(1, num_cvs))
-            blended_local_pts = [om2.MPoint(0,0,0)]
-            
-            for cv_idx in range(1, num_cvs):
-                t, blend_vec = cv_idx / float(num_cvs - 1), om2.MVector(0,0,0)
-                for d, gd in guide_dists:
-                    param = gd['fn'].findParamFromLength(gd['fn'].length() * t)
-                    blend_vec += om2.MVector(gd['fn'].getPointAtParam(param, om2.MSpace.kWorld) * gd['inv_mat']) * ((1.0 / (math.pow(d, blend) + 1e-5)) / total_w)
-                blended_local_pts.append(om2.MPoint(blend_vec))
+            target_X = get_safe_orthogonal(blend_X, target_Y)
+            target_Z = (target_X ^ target_Y).normal()
 
-            scale_factor = (orig_len / sum(blended_local_pts[i-1].distanceTo(blended_local_pts[i]) for i in range(1, num_cvs))) if preserve_len else 1.0
-            for i in range(1, num_cvs):
-                blended_local_pts[i].x *= scale_factor; blended_local_pts[i].y *= scale_factor; blended_local_pts[i].z *= scale_factor
-                world_pt = blended_local_pts[i] * target_mat
-                cmds.xform(cvs[i], ws=True, t=(world_pt.x, world_pt.y, world_pt.z))
-        else:
-            pts = [om2.MPoint(cmds.xform(cv, q=True, ws=True, t=True)) for cv in cvs]
-            v_sum = om2.MVector(0,0,0)
-            for i in range(1, num_cvs): v_sum += om2.MVector(pts[i]) - om2.MVector(pt0)
-                
-            current_X = get_safe_orthogonal((v_sum / (num_cvs - 1)).normal(), target_Y)
-            align_quat = om2.MQuaternion()
-            if target_X.length() > 1e-4 and current_X.length() > 1e-4:
-                dot_val = max(min(current_X * target_X, 1.0), -1.0)
-                if math.acos(dot_val) > 1e-4: align_quat = om2.MQuaternion(math.acos(dot_val), (current_X ^ target_X).normal())
-            for i in range(1, num_cvs): cmds.xform(cvs[i], ws=True, t=(pt0.x+((om2.MVector(pts[i]) - om2.MVector(pt0)).rotateBy(align_quat)).x, pt0.y+((om2.MVector(pts[i]) - om2.MVector(pt0)).rotateBy(align_quat)).y, pt0.z+((om2.MVector(pts[i]) - om2.MVector(pt0)).rotateBy(align_quat)).z))
+            if match_shape:
+                target_mat = om2.MMatrix([target_X.x, target_X.y, target_X.z, 0.0, target_Y.x, target_Y.y, target_Y.z, 0.0, target_Z.x, target_Z.y, target_Z.z, 0.0, pt0.x, pt0.y, pt0.z, 1.0])
+                pts = [om2.MPoint(cmds.xform(cv, q=True, ws=True, t=True)) for cv in cvs]
+                new_pts = _deform_keep_detail(pts, target_mat, target_Y, guide_dists, weights, preserve_len)
+                for i in range(1, num_cvs):
+                    p = new_pts[i]
+                    cmds.xform(cvs[i], ws=True, t=(p.x, p.y, p.z))
+            else:
+                _rotate_to_direction(cvs, pt0, target_X, target_Y, min_lift)
+    finally:
+        cmds.undoInfo(closeChunk=True)
 
-            pts = [om2.MPoint(cmds.xform(cv, q=True, ws=True, t=True)) for cv in cvs]
-            v_sum = om2.MVector(0,0,0)
-            for i in range(1, num_cvs): v_sum += om2.MVector(pts[i]) - om2.MVector(pt0)
-                
-            final_dir = (v_sum / (num_cvs - 1)).normal()
-            dot_product = max(min(final_dir * target_Y, 1.0), -1.0)
-            if math.asin(dot_product) < math.radians(min_lift):
-                axis = final_dir ^ target_Y
-                if axis.length() < 1e-5: axis = (om2.MVector(1,0,0) if abs(target_Y * om2.MVector(1,0,0)) < 0.99 else om2.MVector(0,1,0) ^ target_Y).normal()
-                else: axis.normalize()
-                lift_quat = om2.MQuaternion(math.radians(min_lift) - math.asin(dot_product), axis)
-                for i in range(1, num_cvs): cmds.xform(cvs[i], ws=True, t=(pt0.x+((om2.MVector(pts[i]) - om2.MVector(pt0)).rotateBy(lift_quat)).x, pt0.y+((om2.MVector(pts[i]) - om2.MVector(pt0)).rotateBy(lift_quat)).y, pt0.z+((om2.MVector(pts[i]) - om2.MVector(pt0)).rotateBy(lift_quat)).z))
-    
-    om2.MGlobal.displayInfo(u"Hoàn tất Deform & Align.")
+    om2.MGlobal.displayInfo(u"Hoàn tất Align To Guides ({} Curve).".format(len(curves)))
 
 # ==========================================
 # GIAO DIỆN CHÍNH (UI)

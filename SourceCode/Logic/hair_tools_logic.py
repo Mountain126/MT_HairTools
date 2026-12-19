@@ -325,6 +325,10 @@ def change_curve_dot_setting(key, value):
 def guide_edit_mode():
     return guide_display.editing_guides()
 
+def guide_mode_enabled():
+    """Có dùng Guide Mode không (đang tạm bỏ thì Guide và Curve cùng chọn được)."""
+    return guide_display.guide_mode_enabled()
+
 def rebuild_guides_drag(value):
     guide_tool.rebuild_drag(value)
 

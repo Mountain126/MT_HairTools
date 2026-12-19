@@ -9,10 +9,14 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from SourceCode.Logic import hair_tools_logic as logic
+from SourceCode.UI import hair_card_ui
 if sys.version_info[0] < 3:
     reload(logic)
+    reload(hair_card_ui)
 else:
     __import__('importlib').reload(logic)
+    __import__('importlib').reload(hair_card_ui)
+
 
 
 def update_proxy_ui_display():
@@ -60,10 +64,20 @@ def update_guide_mode_button():
     """Nút chế độ Guide (mục Edit Curves): hiện trạng thái bật/tắt bằng chữ và màu."""
     if not cmds.button('mt_guide_mode_btn', exists=True):
         return
+    if not logic.guide_mode_enabled():
+        # Tạm bỏ Guide Mode: nút này là Clear Guides
+        return
     if logic.guide_edit_mode():
-        cmds.button('mt_guide_mode_btn', edit=True, label="Guide Mode: ON", bgc=color01(70, 160, 90))
+        cmds.button('mt_guide_mode_btn', edit=True, label="Guide Mode: ON", bgc=color01(72, 132, 200))
     else:
         cmds.button('mt_guide_mode_btn', edit=True, label="Guide Mode: OFF", bgc=color01(93, 93, 93))
+
+def confirm_clear_guides(*args):
+    """Clear Guides bỏ thẻ Guide của mọi Guide: hỏi lại trước khi làm."""
+    answer = cmds.confirmDialog(title="Clear Guides", message="Bỏ thẻ Guide của mọi Guide trong scene?\nCác Guide thành curve thường.",
+                                button=["Clear Guides", "Huỷ"], defaultButton="Huỷ", cancelButton="Huỷ", dismissString="Huỷ")
+    if answer == "Clear Guides":
+        clear_guides()
 
 def toggle_guide_mode(*args):
     logic.set_guide_edit_mode(not logic.guide_edit_mode())
@@ -269,7 +283,7 @@ def show_ui():
         cmds.windowPref(win_name, edit=True, width=winWidth)
         
     window = cmds.window(win_name, title="MT Hair Tools", widthHeight=(winWidth, winHeight), sizeable=True)
-    
+
     # Căn lề padding hai bên cực kỳ sạch sẽ
     column_main = cmds.columnLayout(adjustableColumn=True, columnAttach=('both', 8), rowSpacing=6)
     
@@ -376,7 +390,7 @@ def show_ui():
     
     cmds.text(label="Sau khi Set Proxy, bấm Create Guide rồi click lên Proxy để cắm Guide", align="left", font="boldLabelFont")
 
-    create_guide_btn = cmds.button(label="Create Guide", h=btn_H, bgc=color01(238, 137, 38), annotation="Bấm rồi click lên bề mặt Proxy để cắm Guide\nKéo chuột để dời Guide, Ctrl+Click để xoá\nChuột phải: biến Curve đang chọn thành Guide (tắt Guide Mode ở mục Edit Curves để chọn được Curve thường)", command=lambda _: create_guide())
+    create_guide_btn = cmds.button(label="Create Guide", h=btn_H, annotation="Bấm rồi click lên bề mặt Proxy để cắm Guide\nKéo chuột để dời Guide, Ctrl+Click để xoá\nChuột phải: biến Curve đang chọn thành Guide (tắt Guide Mode ở mục Edit Curves để chọn được Curve thường)", command=lambda _: create_guide())
     cmds.popupMenu(button=3, parent=create_guide_btn)
     cmds.menuItem(label="Set Selected Curves as Guides", command=lambda _: set_guides())
     cmds.setParent('..', menu=True)
@@ -385,7 +399,7 @@ def show_ui():
     cmds.text(label="Tô Density Mask lên Proxy: trắng sinh nhiều, đen không sinh\nCurve sinh ra lấy dáng và độ dài theo các Guide gần nhất", align="left", font="boldLabelFont")
 
     cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
-    cmds.button(label="Paint Mask", h=btn_H, bgc=color01(238, 137, 38),
+    cmds.button(label="Paint Mask", h=btn_H,
                 annotation="Chọn Proxy và mở Paint Attributes Tool để tô Density Mask\nValue 1 (trắng): sinh nhiều Curve - Value 0 (đen): không sinh - giá trị giữa: sinh thưa\nĐổi Value, Radius, Opacity, Flood trong bảng Tool Settings - giữ B + kéo chuột để đổi cỡ bút\nChuột phải: Fill, Invert, Smooth, Delete Mask",
                 command=paint_density_mask)
     build_mask_menu(cmds.button(label="Import Image", h=btn_H,
@@ -406,7 +420,7 @@ def show_ui():
 
     # GENERATE (xem thử, bấm lại thì thay) và APPLY (giữ hẳn, xoá Mask) chia 60/40 bề rộng
     generate_row = cmds.formLayout(height=32)
-    btn_generate = cmds.button(label="GENERATE CURVES", h=32, bgc=color01(57, 146, 255),
+    btn_generate = cmds.button(label="GENERATE CURVES", h=32,
                                annotation="Sinh Curve xem thử trên Proxy theo Density Mask, dáng và độ dài nội suy từ các Guide gần nhất\nGốc Curve rải đều, chỗ Mask trắng dày, chỗ xám thưa, chỗ đen không có\nBấm lại (sau khi tô Mask hay đổi thông số) thì Curve xem thử cũ được thay, không sinh chồng\nChỉnh Guide thì Curve đổi theo ngay, không cần Generate lại\nĐang chọn Face trên Proxy thì chỉ sinh trên các Face đó\nSố CV mỗi Curve theo ô CVs ở mục Edit Curves\nLượn sóng, xoắn lò xo theo các ô Wave & Curl ở mục Groom Modifiers\nBấm Esc để dừng giữa chừng\nChuột phải: Rebind, gắn Curve đã sinh với các Guide hiện có (sau khi thêm, dời gốc hoặc xoá Guide)",
                                command=generate_curves)
     cmds.popupMenu(button=3, parent=btn_generate)
@@ -414,7 +428,7 @@ def show_ui():
                   annotation="Guide thêm sau khi Generate chưa ảnh hưởng tới Curve: bấm để gắn lại\nĐang chọn Curve Generate thì chỉ gắn lại các Curve đó, không chọn thì mọi Curve Generate\nCurve ở xa Guide mới giữ nguyên dáng, phần chỉnh tay được giữ",
                   command=rebind_generated_curves)
     cmds.setParent('..', menu=True)
-    btn_apply = cmds.button(label="APPLY", h=32, bgc=color01(70, 160, 90),
+    btn_apply = cmds.button(label="APPLY", h=32,
                             annotation="Giữ hẳn các Curve đang xem thử (group GeneratedHair_GRP) và xoá Density Mask\nLần Generate sau là lần mới, cần tô Mask lại\nCurve đã Apply vẫn đổi theo Guide; dời CV của từng Curve (tắt Guide Mode) thì phần chỉnh tay được giữ\nDelete History trên Curve để tách hẳn Curve khỏi Guide\nChuột phải: xoá Curve đang xem thử",
                             command=apply_generated_curves)
     cmds.popupMenu(button=3, parent=btn_apply)
@@ -437,22 +451,28 @@ def show_ui():
     edit_frame = cmds.frameLayout(label=" 4. Edit Curves ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=edit_frame, rowSpacing=6)
     cmds.intSliderGrp('mt_guide_cvs', label='CVs            ', field=True, minValue=4, maxValue=20, fieldMinValue=4, fieldMaxValue=100, value=logic.get_guide_display_setting('guideCVs'), step=1, columnWidth3=(85, 45, 150),
-                      annotation="Không chọn curve: số CV của Guide cắm mới và Curve Generate\nĐang chọn curve: kéo để đổi số CV ngay, giữ gốc và ngọn\nGuide Mode ON: đổi Guide đang chọn - Guide Mode OFF: đổi Curve thường đang chọn\nCurve Generate vẫn bám Guide, phần chỉnh tay được giữ",
+                      annotation="Không chọn curve: số CV của Guide cắm mới và Curve Generate\nĐang chọn curve: kéo để đổi số CV ngay, giữ gốc và ngọn\n" + ("Đổi mọi curve đang chọn (Guide lẫn Curve thường)" if not logic.guide_mode_enabled() else "Guide Mode ON: đổi Guide đang chọn - Guide Mode OFF: đổi Curve thường đang chọn") + "\nCurve Generate vẫn bám Guide, phần chỉnh tay được giữ",
                       dragCommand=lambda v: logic.rebuild_guides_drag(v),
                       changeCommand=lambda v: logic.rebuild_guides_change(v))
     cmds.rowColumnLayout(numberOfColumns=3, columnWidth=[(1, 109), (2, 109), (3, 109)], columnSpacing=[(2, 6), (3, 6)])
-    cmds.button(label="Grab", h=btn_H, bgc=color01(57, 146, 255),
-                annotation="Uốn dáng Guide hoặc Curve bằng brush (giống Grab của Sculpt)\nGuide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường (Curve Generate, Curve vẽ tay)\nĐổi Guide Mode ngay trong lúc đang Grab, không cần thoát tool\nKéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc giữ nguyên trên Proxy\nShift + kéo chuột trái: relax CV (dàn CV cách đều, giữ dáng)\nĐang chọn Guide (Curve) thì chỉ tác động các curve đó\nCtrl + kéo: bỏ chọn curve quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời curve trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
+    cmds.button(label="Grab", h=btn_H,
+                annotation="Uốn dáng Guide hoặc Curve bằng brush (giống Grab của Sculpt)\n" + ("Không chọn gì: uốn Guide - Đang chọn: chỉ uốn các curve đang chọn (Guide lẫn Curve thường)\n" if not logic.guide_mode_enabled() else "Guide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường (Curve Generate, Curve vẽ tay)\nĐổi Guide Mode ngay trong lúc đang Grab, không cần thoát tool\n") + "Kéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc giữ nguyên trên Proxy\nShift + kéo chuột trái: relax CV (dàn CV cách đều, giữ dáng)\nĐang chọn Guide (Curve) thì chỉ tác động các curve đó\nCtrl + kéo: bỏ chọn curve quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời curve trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
                 command=lambda _: grab_guide())
-    cmds.button(label="Duplicate", h=btn_H, bgc=color01(238, 137, 38),
-                annotation="Duplicate các curve đang chọn mà vẫn giữ thuộc tính (Ctrl+D của Maya làm mất)\nGuide: bản sao vẫn là Guide\nCurve Generate: bản sao vẫn bám Guide, giữ cả phần chỉnh tay\nBản sao nằm đúng chỗ curve gốc và được chọn sẵn: kéo chuột giữa trong Grab để dời trên Proxy\nGuide Mode ON: duplicate Guide - Guide Mode OFF: duplicate Curve",
+    cmds.button(label="Duplicate", h=btn_H,
+                annotation="Duplicate các curve đang chọn mà vẫn giữ thuộc tính (Ctrl+D của Maya làm mất)\nGuide: bản sao vẫn là Guide\nCurve Generate: bản sao vẫn bám Guide, giữ cả phần chỉnh tay\nBản sao nằm đúng chỗ curve gốc và được chọn sẵn: kéo chuột giữa trong Grab để dời trên Proxy",
                 command=duplicate_curves)
-    guide_mode_btn = cmds.button('mt_guide_mode_btn', label="Guide Mode: ON", h=btn_H,
-                                 annotation="Chọn đối tượng cho Grab, ô CVs và Duplicate\nBật: chọn và chỉnh được Guide, Curve thường chuyển màu xám, không chọn được\nTắt: ẩn mọi Guide, chỉ còn thấy và chỉnh Curve thường (Guide ẩn vẫn điều khiển Curve Generate)\nCreate Guide tự bật Guide Mode\nChuột phải: Clear Guides (bỏ thẻ Guide của mọi Guide)",
-                                 command=toggle_guide_mode)
-    cmds.popupMenu(button=3, parent=guide_mode_btn)
-    cmds.menuItem(label="Clear Guides (bỏ thẻ Guide của mọi Guide)", command=lambda _: clear_guides())
-    cmds.setParent('..', menu=True)
+    if logic.guide_mode_enabled():
+        guide_mode_btn = cmds.button('mt_guide_mode_btn', label="Guide Mode: ON", h=btn_H,
+                                     annotation="Chọn đối tượng cho Grab, ô CVs và Duplicate\nBật: chọn và chỉnh được Guide, Curve thường chuyển màu xám, không chọn được\nTắt: ẩn mọi Guide, chỉ còn thấy và chỉnh Curve thường (Guide ẩn vẫn điều khiển Curve Generate)\nCreate Guide tự bật Guide Mode\nChuột phải: Clear Guides (bỏ thẻ Guide của mọi Guide)",
+                                     command=toggle_guide_mode)
+        cmds.popupMenu(button=3, parent=guide_mode_btn)
+        cmds.menuItem(label="Clear Guides (bỏ thẻ Guide của mọi Guide)", command=confirm_clear_guides)
+        cmds.setParent('..', menu=True)
+    else:
+        # Tạm bỏ Guide Mode: Guide và Curve cùng chọn được, chỗ nút cũ dành cho Clear Guides
+        cmds.button('mt_guide_mode_btn', label="Clear Guides", h=btn_H, bgc=color01(93, 93, 93),
+                    annotation="Bỏ thẻ Guide của mọi Guide (thành curve thường), có hỏi lại trước khi làm\nGuide Mode đang tạm bỏ: Guide và Curve cùng hiện, cùng chọn được",
+                    command=confirm_clear_guides)
     cmds.setParent('..')
 
     # Thiết lập của Grab (lưu bằng optionVar)
@@ -535,10 +555,15 @@ def show_ui():
     cmds.setParent('..')
     
     # ----------------------------------------
-    # 6. Nhóm Display: màu, độ dày, chấm CV của Guide và Curve thường
+    # 6. Nhóm Card Layers: card nhiều lớp bám Curve, mỗi thẻ đúng như mesh mẫu của lớp
+    # ----------------------------------------
+    hair_card_ui.build(column_main, label=" 6. Card Layers ")
+
+    # ----------------------------------------
+    # 7. Nhóm Display: màu, độ dày, chấm CV của Guide và Curve thường
     # Chỉ cần chỉnh một lần nên đặt cuối cửa sổ, thu gọn sẵn, sau này thêm thiết lập hiển thị khác vào đây
     # ----------------------------------------
-    display_frame = cmds.frameLayout(label=" 6. Display ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
+    display_frame = cmds.frameLayout(label=" 7. Display ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=display_frame, rowSpacing=6)
 
     # Hiển thị Guide (lưu bằng optionVar, giữ qua các lần mở Maya)
@@ -606,6 +631,10 @@ def show_ui():
     for event in ("Undo", "Redo"):
         cmds.scriptJob(event=(event, lambda: cmds.evalDeferred(refresh_guide_cvs_slider)), parent=window)
         cmds.scriptJob(event=(event, lambda: cmds.evalDeferred(refresh_style_controls)), parent=window)
+
+    # Mở scene khác thì ô tên mẫu của Card Layers đọc lại mẫu lưu trong scene
+    for event in ("SceneOpened", "NewSceneOpened"):
+        cmds.scriptJob(event=(event, hair_card_ui.refresh_template), parent=window)
 
     cmds.showWindow(window)
     update_proxy_ui_display()

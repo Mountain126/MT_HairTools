@@ -484,9 +484,21 @@ def selected_curves():
     Guide đang chọn, tắt thì các Curve thường đang chọn (Curve Generate, Curve vẽ tay).
     Nhận chọn transform, shape, CV, group chứa curve hoặc curve đang ở chế độ Control Vertex.
     """
+    return _selected_transforms(_target_transform())
+
+
+def _any_curve_transform(node):
+    return guide_display.guide_transform(node) or guide_display.plain_curve_transform(node)
+
+
+def _target_transform():
+    """Hàm lọc curve đối tượng: tạm bỏ Guide Mode thì cả Guide lẫn Curve thường, còn không
+    thì theo Guide Mode."""
+    if not guide_display.guide_mode_enabled():
+        return _any_curve_transform
     if guide_display.editing_guides():
-        return _selected_transforms(guide_display.guide_transform)
-    return _selected_transforms(guide_display.plain_curve_transform)
+        return guide_display.guide_transform
+    return guide_display.plain_curve_transform
 
 
 def last_selected_curve():
@@ -495,8 +507,7 @@ def last_selected_curve():
     Dừng ngay ở curve đầu tiên tìm được tính từ cuối vùng chọn, nên chọn cả nghìn Curve
     vẫn nhanh (gọi mỗi lần đổi vùng chọn để slider CVs hiện số CV).
     """
-    to_transform = (guide_display.guide_transform if guide_display.editing_guides()
-                    else guide_display.plain_curve_transform)
+    to_transform = _target_transform()
     selection = cmds.ls(selection=True, long=True, objectsOnly=True) or []
     selection += cmds.ls(hilite=True, long=True) or []
     for node in reversed(selection):

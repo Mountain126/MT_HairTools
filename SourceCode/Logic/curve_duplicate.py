@@ -7,6 +7,8 @@
   nên vẫn bám Guide độc lập với curve gốc. Phần chỉnh tay (tweak) được chép sang.
   Ctrl+D chỉ chép hình dạng hiện tại thành curve tĩnh, không còn bám Guide.
 - Curve thường khác: duplicate như Ctrl+D (curve có history khác thì thành curve tĩnh).
+- Curve có card (mục Card Layers): bản sao cũng có card cùng thông số, mẫu, vật liệu, nằm trong
+  group card riêng đặt cạnh group card của curve gốc.
 
 Bản sao nằm đúng chỗ curve gốc, cùng group; dời bằng Grab (kéo chuột giữa) hoặc Move.
 Cả lần duplicate là một bước undo.
@@ -18,6 +20,7 @@ import maya.cmds as cmds
 from SourceCode.Logic import guide_display
 from SourceCode.Logic import guide_tool
 from SourceCode.Logic import hair_generate
+from SourceCode.Logic import hair_card
 
 
 UNDO_CHUNK = 'MT_DuplicateCurves'
@@ -179,6 +182,7 @@ def duplicate_curves(transforms=None):
     cmds.undoInfo(openChunk=True, chunkName=UNDO_CHUNK)
     try:
         follow_jobs = {}
+        card_jobs = []
         for transform in transforms:
             shape = guide_display.curve_shape(transform)
             if not shape:
@@ -186,6 +190,8 @@ def duplicate_curves(transforms=None):
             link = _follow_link(shape)
             new, new_shape = _duplicate_transform(transform)
             results.append(new)
+            if hair_card.node_of_curve(shape):
+                card_jobs.append((len(results) - 1, shape, new_shape))
             if guide_display.guide_transform(transform):
                 guide_count += 1
                 guide_tool.mark_as_guide(new)
@@ -203,6 +209,12 @@ def duplicate_curves(transforms=None):
                 cmds.connectAttr('{}.outCurves[{}]'.format(node, new_index),
                                  new_shape + '.create', force=True)
                 _copy_tweaks(source_shape, new_shape)
+
+        # Card làm sau cùng: curve bản sao đã có đủ dáng (bám Guide, tweak) rồi mới vào group
+        for position, source_shape, new_shape in card_jobs:
+            moved = hair_card.duplicate_card(source_shape, new_shape)
+            if moved:
+                results[position] = moved
 
         if results:
             cmds.select(results, replace=True)

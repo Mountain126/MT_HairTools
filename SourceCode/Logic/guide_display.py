@@ -281,9 +281,28 @@ def style_guide_shape(shape):
     _set_if_settable(shape + '.overrideVisibility', 1 if editing_guides() else 0)
 
 
+# Guide Mode (bật lại theo yêu cầu người dùng 2026-12-19): bật thì chỉ chọn, chỉnh được Guide,
+# tắt thì ẩn Guide, chỉ chỉnh Curve thường. Đặt False để bỏ Guide Mode: Guide và Curve thường
+# cùng hiện, cùng chọn được, chỗ nút Guide Mode thành Clear Guides.
+GUIDE_MODE_ENABLED = True
+
+
+def guide_mode_enabled():
+    """Có dùng Guide Mode (khoá Curve thường hoặc ẩn Guide theo nút bật tắt) không."""
+    return GUIDE_MODE_ENABLED
+
+
 def editing_guides():
-    """Chế độ Guide đang bật (chọn và chỉnh được Guide)."""
+    """Chế độ Guide đang bật (chọn và chỉnh được Guide). Tạm bỏ Guide Mode thì Guide luôn
+    chọn được."""
+    if not GUIDE_MODE_ENABLED:
+        return True
     return bool(get_setting('editGuides'))
+
+
+def locking_curves():
+    """Curve thường đang bị khoá (Guide Mode bật). Tạm bỏ Guide Mode thì không khoá."""
+    return GUIDE_MODE_ENABLED and editing_guides()
 
 
 def _guide_nodes():
@@ -407,7 +426,7 @@ def _drop_plain_curves_from_selection():
 def apply_curve_lock(shapes=None):
     """Khoá (chế độ Guide bật) hoặc mở khoá (tắt) curve thường. shapes: chỉ các shape này."""
     targets = _plain_curve_shapes(shapes)
-    if editing_guides():
+    if locking_curves():
         _lock_curves(targets)
         _drop_plain_curves_from_selection()
     else:
@@ -443,7 +462,7 @@ def _lock_new_curves():
     if guide_shapes:
         _restyle_guide_shapes(guide_shapes)
     apply_curve_style(shapes)
-    if editing_guides():
+    if locking_curves():
         apply_curve_lock(shapes)
 
 
@@ -767,7 +786,7 @@ def update(*_args):
         # Tắt chế độ Guide mà vẫn chọn được Guide (qua Outliner...) thì bỏ ra
         if not editing_guides():
             _drop_guides_from_selection()
-        else:
+        elif locking_curves():
             # Bật chế độ Guide thì không chọn được curve thường (qua Outliner...)
             _drop_plain_curves_from_selection()
 
@@ -1122,5 +1141,6 @@ def start():
     _display['new_curves'] = []
     _display['lock_scheduled'] = False
     apply_curve_style()
-    apply_curve_lock()
+    # Áp lại kiểu Guide (hiện lại Guide đang bị ẩn khi tạm bỏ Guide Mode) và khoá, mở khoá curve
+    _apply_edit_mode()
     update()

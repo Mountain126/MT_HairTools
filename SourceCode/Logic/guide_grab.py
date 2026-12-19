@@ -287,6 +287,8 @@ def curve_mode():
 
 
 def target_label():
+    if not guide_display.guide_mode_enabled():
+        return 'Guide'
     return 'Curve' if curve_mode() else 'Guide'
 
 
@@ -297,10 +299,12 @@ def _filter_target_shapes(shapes):
         return []
     guide_nodes = guide_display.guide_nodes()
     want_guides = not curve_mode()
+    # Tạm bỏ Guide Mode: chọn gì uốn nấy (Guide lẫn Curve thường)
+    any_kind = not guide_display.guide_mode_enabled()
     result = []
     seen = set()
     for shape in shapes:
-        if (shape in guide_nodes) != want_guides or shape in seen:
+        if shape in seen or (not any_kind and (shape in guide_nodes) != want_guides):
             continue
         seen.add(shape)
         result.append(shape)
@@ -376,7 +380,7 @@ def _entries(shapes=None):
             names.append(shape)
         except RuntimeError:
             pass
-    check_lock = curve_mode()
+    check_lock = curve_mode() or not guide_display.guide_mode_enabled()
     entries = []
     for i in range(sel.length()):
         try:
@@ -1303,6 +1307,19 @@ def start_tool(get_proxy_mesh):
 def show_target_message():
     """Báo đối tượng đang uốn (Guide hay Curve) và các phím của tool."""
     label = target_label()
+    if not guide_display.guide_mode_enabled():
+        try:
+            cmds.inViewMessage(
+                assistMessage=("Grab: không chọn gì thì uốn Guide, đang chọn thì uốn đúng các curve đang chọn "
+                               "(Guide hay Curve) - Shift + kéo: relax CV - Ctrl + kéo: bỏ chọn - "
+                               "Ctrl + Shift + kéo: chọn thêm - chuột giữa: dời trên Proxy - "
+                               "giữ B + kéo ngang: cỡ brush (Ctrl + B: cỡ bút chọn) - Q để thoát"),
+                position='topCenter',
+                fade=True,
+            )
+        except Exception:
+            pass
+        return
     try:
         cmds.inViewMessage(
             assistMessage=("Grab: đang uốn {0} (Guide Mode {1}) - kéo chuột trái: uốn {0} (đang chọn thì chỉ uốn {0} đó) - "

@@ -1216,6 +1216,8 @@ class Solver(object):
         probe = [self.head.closest(p) for p in base]
         height = [max(sd, 0.0) for sd, _ in probe]
         soft = _blur3([n for _, n in probe], 5.0)
+        # Gốc nằm cao hơn da đầu thì đi tiếp từ độ cao đó, không cắm xuống da đầu
+        lift = height[0] if height[0] > 0.3 else 0.0
         # Trên đỉnh hạ theo pháp tuyến; từ ngang tai trở xuống kéo ngang về trục đầu, vì điểm
         # gần nhất trên đầu nhảy lung tung quanh tai và gáy
         push = []
@@ -1229,7 +1231,7 @@ class Solver(object):
         for _ in range(4):
             goal = []
             for h, b in zip(height, arc):
-                near = 1.1 * (1.0 - math.exp(-b / 1.7)) + 0.08 * b + bend * max(0.0, b - 5.0) ** 2
+                near = lift + 1.1 * (1.0 - math.exp(-b / 1.7)) + 0.08 * b + bend * max(0.0, b - 5.0) ** 2
                 below = h * (0.6 + 0.33 * _ramp(b / arc[-1], 0.4, 0.75))
                 goal.append(h + weight * (min(below, near) - h))
             move = [0.0] * size
@@ -1261,6 +1263,14 @@ class Solver(object):
             mixed[0] = root
             out = mixed
         return out
+
+    def raised(self, root, height):
+        """Gốc nằm ở đâu trong bề dày tóc: 0 là sát da đầu, 1 là đã ở mặt ngoài khối tóc.
+        Curve Generate và Guide luôn có gốc trên da đầu; Curve vẽ tay, Curve của card thì không."""
+        gap = self.head.closest(root)[0]
+        if gap < 0.3:
+            return 0.0
+        return _ramp(gap / (gap + max(height, 0.0)), 0.35, 0.75)
 
     def layered(self, path, cover, height, border, blend):
         """Đường cuối cùng sau khi xếp lớp và mức lớp trong (0 là lớp ngoài, 1 là lớp trong)."""

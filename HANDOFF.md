@@ -151,10 +151,17 @@ Nâng cấp phần Guide và Generate của MT_HairTools (Maya 2023, hair card).
 - Không cần numpy, scipy: chỉ Python thuần và `maya.api.OpenMaya` (`MMeshIntersector`, `anyIntersection`). Viết lại từ skill `maya-hair-curves`, số đo trên cùng bộ 139 Curve ngang bản numpy (lệch hướng rời gốc 37.5 độ còn 13.7, bản numpy 13.1).
 - Các bước: gom đỉnh khối tóc vào ô 0.2 cm, bắn tia giữ mặt ngoài, tính hướng lọn từ biến thiên pháp tuyến (`Surface`); lần đường theo lọn cho từng gốc (`flow_paths`); đo quãng tóc phủ (`cover`); hạ lớp trong (`lower`); khớp CV và đẩy khỏi đầu (`fit`).
 - Toạ độ quy về đầu chuẩn (`Frame`): bề ngang sọ là bề hẹp nhất của lát cắt, nên không phụ thuộc cỡ đầu, hướng mặt, Y-up hay Z-up, đơn vị scene.
-- Lựa chọn lưu bằng attr trên node: `isHairFitBlock`, `isHairFitHead` (trống thì dùng Proxy), `isHairFitPart`, `isHairFitCurves` (trống thì mọi Curve Generate), `isHairFitKeep`. `hairFitShape` lưu `controlPoints` sau lần căn chỉnh để lần sau nhận ra Curve đã sửa tay và hỏi giữ hay làm lại.
+- Lựa chọn lưu bằng attr trên node: `isHairFitBlock`, `isHairFitHead` (trống thì dùng Proxy), `isHairFitPart`, `isHairFitCurves` (nhóm căn khi không chọn gì, trống thì mọi Curve Generate), `isHairFitKeep`. `hairFitShape` lưu `controlPoints` sau lần căn chỉnh để lần sau nhận ra Curve đã sửa tay và hỏi giữ hay làm lại.
 - Ghi vào `controlPoints` bằng phần chênh nên Curve vẫn bám Guide. Một bước Undo `MT_FitToBlock`. Esc trong lúc tính thì scene chưa đổi.
 - Kết quả tính được giữ trong bộ nhớ: đổi Layer Border, Layer Blend rồi bấm lại chỉ vài giây. Mở lại cửa sổ hoặc mở scene khác thì tính lại từ đầu.
 - Khoá thiết lập: `fitBorder` 6.9, `fitBlend` 4.2, `fitCVs` 12.
+- Loại Curve (người dùng yêu cầu nới 2026-12-26): Guide, Curve Generate, Curve vẽ tay, Curve và mesh card của tool khác (GS CurveTools), Curve Bezier, Curve có deformer. `pick()` quyết định phạm vi: đang chọn Curve thì chỉ căn Curve đó, không chọn thì nhóm ở ô Curves hoặc mọi Curve Generate; chuột phải nút FIT là căn cả nhóm. Guide và Curve của tool khác không tự bị sửa khi không chọn; nhóm lẫn Guide thì bỏ qua Guide.
+- Căn Guide trước rồi tới Curve khác trong cùng một lần. Curve Generate bám Guide đó đổi theo (`_followers`), nên Curve đã căn trước đó cần căn lại.
+- Curve vẽ ngược chiều: `_root_end` lấy CV cuối làm gốc, không đảo chiều Curve. Guide và Curve Generate luôn lấy CV đầu.
+- Gốc cao hơn da đầu (`Solver.raised`): càng gần mặt ngoài khối tóc thì càng tính là lớp ngoài. Gốc cách da đầu quá 3 cm và cách khối tóc quá 1.5 cm thì để nguyên (nhóm `far`).
+- Curve có deformer: `_write` bù phần lệch nhiều lượt, không vào được thì trả CV về cũ (nhóm `stuck`). Không căn được: Curve khép kín, nhiều Curve chung transform, CV bị khoá hoặc đang nối (`REASONS`).
+- `Solver` giữ giữa các lần chạy nên căn từng Curve sau lần đầu chỉ khoảng 0.3 giây.
+- Đã thử với plugin GS CurveTools thật (mayapy 2023, 2024): 33 card, đổi 8 CV thành 12 CV, card vẫn nối và chạy theo Curve, Undo đúng.
 - `MFnMeshData` phải được giữ tham chiếu cùng `MFnMesh`, nếu không Maya văng.
 
 ### Card nhiều lớp theo cụm (mục 4e, mục "6. Card Layers" của cửa sổ chính)

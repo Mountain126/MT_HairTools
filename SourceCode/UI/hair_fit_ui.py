@@ -29,7 +29,9 @@ ROLES = (
      "Hướng của mọi Curve dựa vào đường này, vẽ sai thì Curve chảy sai hướng\n"
      "Không chọn được Curve vừa vẽ: tắt Guide Mode ở mục Edit Curves"),
     ('curves', "Curves", "Mọi Curve Generate",
-     "Chọn group chứa Curve cần căn chỉnh rồi bấm\nBỏ trống thì căn chỉnh mọi Curve Generate trong scene"),
+     "Nhóm Curve được căn khi không chọn Curve nào: chọn group chứa Curve rồi bấm\n"
+     "Bỏ trống thì là mọi Curve Generate trong scene\n"
+     "Nhóm lẫn cả Guide thì Guide được bỏ qua, muốn căn Guide thì chọn Guide rồi bấm FIT TO BLOCK"),
 )
 
 # (nhóm, tên trong menu) của lần căn chỉnh gần nhất
@@ -38,7 +40,21 @@ GROUPS = (
     ('middle', "Chuyển tiếp"),
     ('inner', "Lớp trong (rời da đầu từ từ)"),
     ('missing', "Không tìm được đường phù hợp (chưa căn chỉnh)"),
+    ('far', "Gốc quá xa da đầu (chưa căn chỉnh)"),
+    ('stuck', "Có deformer ghi đè dáng (chưa căn chỉnh)"),
+    ('flipped', "Vẽ ngược chiều (gốc ở CV cuối)"),
+    ('followers', "Curve Generate đổi theo Guide vừa căn"),
     ('sunk', "Còn chìm vào đầu, cần sửa tay"),
+)
+
+
+# Nhóm cần báo sau khi căn chỉnh
+NOTES = (
+    ('missing', "không tìm được đường phù hợp (để nguyên)"),
+    ('far', "có gốc quá xa da đầu (để nguyên)"),
+    ('stuck', "có deformer ghi đè dáng (để nguyên)"),
+    ('sunk', "còn chìm vào đầu"),
+    ('flipped', "vẽ ngược chiều, đã lấy CV cuối làm gốc"),
 )
 
 
@@ -98,7 +114,7 @@ def set_keep(state, *args):
     count = hair_fit.set_keep(state)
     refresh()
     if not count:
-        return cmds.warning("Hãy chọn Curve (hoặc group Curve), Guide không tính.")
+        return cmds.warning("Hãy chọn Curve (hoặc group Curve).")
     _info("{} {} Curve.".format("Giữ nguyên" if state else "Bỏ giữ nguyên", count))
 
 
@@ -132,26 +148,35 @@ def _ask_hand_edited(nodes):
     return [] if answer == redo else None
 
 
-def fit(selected_only=False, *args):
+def fit(selected=None, *args):
     try:
         hair_fit.check_setup()
-        keep = _ask_hand_edited(hair_fit.hand_edited(hair_fit.target_curves(selected_only)))
+        picked = hair_fit.pick(selected)
+        # Curve được chọn đích danh thì người dùng đã muốn căn lại, không hỏi nữa
+        keep = _ask_hand_edited(hair_fit.hand_edited(
+            [n for n in picked['nodes'] if n not in picked['direct']]))
         if keep is None:
             return
-        result = hair_fit.fit_curves(selected_only, keep)
+        result = hair_fit.fit_curves(selected, keep)
     except hair_fit.Cancelled:
         return cmds.warning("Đã dừng, Curve chưa thay đổi.")
     except RuntimeError as error:
         return cmds.warning("{}".format(error))
     done = sum(len(result[k]) for k in ('outer', 'middle', 'inner'))
-    text = "Căn chỉnh {} Curve: {} lớp ngoài, {} chuyển tiếp, {} lớp trong.".format(
-        done, len(result['outer']), len(result['middle']), len(result['inner']))
+    text = "Căn chỉnh {} Curve{}: {} lớp ngoài, {} chuyển tiếp, {} lớp trong.".format(
+        done, " đang chọn" if result['selected'] else "", len(result['outer']), len(result['middle']), len(result['inner']))
     if result['kept']:
         text += " Giữ nguyên {}.".format(len(result['kept']))
-    _info(text)
-    if result['missing'] or result['sunk']:
-        cmds.warning("{} Curve không tìm được đường phù hợp (chưa căn chỉnh), {} Curve còn chìm vào đầu: "
-                     "bấm SELECT để chọn và sửa tay.".format(len(result['missing']), len(result['sunk'])))
+    if result['followers']:
+        text += " {} Curve Generate đổi theo Guide.".format(len(result['followers']))
+    if done:
+        _info(text)
+    notes = ["{} {}".format(len(result[key]), note) for key, note in NOTES if result[key]]
+    if result['skipped']:
+        notes.append(hair_fit.skipped_text(result['skipped']))
+    if notes:
+        cmds.warning("{} Curve được căn chỉnh. Cần xem lại: {}. Bấm SELECT để chọn từng nhóm.".format(
+            done, ", ".join(notes)))
 
 
 def _slider(name, key, label, low, high, field_high, annotation):
@@ -167,8 +192,8 @@ def build(parent, label=" Fit To Hair Block "):
     frame = cmds.frameLayout(label=label, collapsable=True, collapse=True, parent=parent,
                              bgc=_color(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=frame, rowSpacing=6)
-    cmds.text(label="Uốn Curve theo khối tóc mẫu: hướng lấy từ vị trí gốc,\n"
-                    "Curve lớp trong rời da đầu từ từ",
+    cmds.text(label="Uốn Curve theo khối tóc mẫu\n"
+                    "Đang chọn Curve nào thì chỉ căn Curve đó",
               align="left", font="boldLabelFont")
     for role, name, _, note in ROLES:
         cmds.rowLayout(numberOfColumns=4, adjustableColumn=4, columnWidth4=(62, 40, 24, 100),
@@ -208,20 +233,24 @@ def build(parent, label=" Fit To Hair Block "):
                       fieldMinValue=4, fieldMaxValue=100, value=guide_display.get_setting('fitCVs'),
                       columnWidth3=(85, 45, 150),
                       annotation="Curve ít CV hơn mức này được tăng lên cho đủ uốn theo lọn, Curve nhiều hơn giữ nguyên\n"
-                                 "Tóc xoăn sóng dài cần khoảng 12",
+                                 "Tóc xoăn sóng dài cần khoảng 12 - Số CV này áp dụng cả cho Guide và Curve của card",
                       changeCommand=lambda v: guide_display.set_setting('fitCVs', v))
 
     # FIT TO BLOCK và SELECT chia 62/38 bề rộng (giống GENERATE và APPLY)
     row = cmds.formLayout(height=BTN_H + 8)
     btn_fit = cmds.button(label="FIT TO BLOCK", h=BTN_H + 8,
                           annotation="Căn chỉnh Curve theo khối tóc mẫu, gốc giữ nguyên\n"
+                                     "Đang chọn Curve: chỉ căn các Curve đó - Nhận Guide, Curve Generate, Curve vẽ tay,\n"
+                                     "Curve hoặc card của tool khác như GS CurveTools\n"
+                                     "Không chọn Curve nào: căn nhóm ở ô Curves\n"
+                                     "Căn Guide thì Curve Generate bám Guide đó đổi theo, nên căn Guide trước\n"
                                      "Lần đầu mất khoảng một phút tuỳ khối tóc và số Curve, các lần sau nhanh hơn - Esc để dừng\n"
                                      "Curve Generate vẫn bám Guide - Cả lần bấm là một bước Undo\n"
                                      "Generate lại sẽ tạo Curve mới, nên chốt Guide và số Curve trước\n"
-                                     "Chuột phải: chỉ căn chỉnh các Curve đang chọn",
-                          command=_bind(fit, False))
+                                     "Chuột phải: căn cả nhóm ở ô Curves dù đang chọn gì",
+                          command=_bind(fit, None))
     cmds.popupMenu(button=3, parent=btn_fit)
-    cmds.menuItem(label="Chỉ căn chỉnh các Curve đang chọn", command=_bind(fit, True))
+    cmds.menuItem(label="Căn cả nhóm ở ô Curves (bỏ qua vùng chọn)", command=_bind(fit, False))
     cmds.setParent('..', menu=True)
     btn_select = cmds.button(label="SELECT", h=BTN_H + 8,
                              annotation="Bấm để mở menu: chọn Curve theo lớp của lần căn chỉnh gần nhất")

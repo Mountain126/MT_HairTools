@@ -23,11 +23,15 @@ ROLES = (
      "Chọn mesh khối tóc mẫu (một hoặc nhiều mesh, hoặc group) rồi bấm"),
     ('head', "Head Mesh", "Chưa có, hãy Set Proxy ở mục 1",
      "Bỏ trống thì dùng Proxy Mesh\nChỉ cần Set khi Proxy không phải là cả cái đầu (ví dụ chỉ có mảng da đầu)"),
-    ('part', "Part Line", "Chưa gán đường rẽ ngôi",
-     "Vẽ một Curve dọc đường rẽ ngôi của khối tóc (nhìn từ trên xuống), chọn nó rồi bấm\n"
-     "Curve cao hay thấp đều được, chỉ cần đúng khi nhìn từ trên xuống\n"
-     "Hướng của mọi Curve dựa vào đường này, vẽ sai thì Curve chảy sai hướng\n"
+    ('part', "Part Line", "Không bắt buộc",
+     "Chỉ dùng cho tóc có rẽ ngôi, giúp chia hai bên đúng hơn. Tóc xoăn, buộc, búi thì bỏ trống\n"
+     "Vẽ một Curve dọc đường rẽ ngôi (nhìn từ trên xuống, cao hay thấp đều được), chọn nó rồi bấm\n"
      "Không chọn được Curve vừa vẽ: tắt Guide Mode ở mục Edit Curves"),
+    ('flow', "Flow Curves", "Không bắt buộc, tự đoán chiều chảy",
+     "Tool tự đoán chiều tóc chảy từ khối tóc. Chỗ nào Curve chạy ngược hoặc sai hướng thì vẽ vài\n"
+     "Curve sát mặt khối tóc ở chỗ đó, từ gốc ra ngọn, chọn hết các Curve chỉ hướng rồi bấm\n"
+     "Khối tóc trơn không có lọn thì hướng lấy theo các Curve này\n"
+     "Curve chỉ hướng không bị căn chỉnh. Set lại là thay cả nhóm"),
     ('curves', "Curves", "Mọi Curve Generate",
      "Nhóm Curve được căn khi không chọn Curve nào: chọn group chứa Curve rồi bấm\n"
      "Bỏ trống thì là mọi Curve Generate trong scene\n"
@@ -223,7 +227,8 @@ def build(parent, label=" Fit To Hair Block "):
 
     cmds.separator(h=2, style='in')
     _slider('mt_fit_border', 'fitBorder', 'Layer Border   ', 0.0, 20.0, 100.0,
-            "Ranh giới lớp ngoài và lớp trong: quãng tóc phủ từ đường rẽ ngôi xuống tới gốc (cm, theo đầu cỡ người thật)\n"
+            "Ranh giới lớp ngoài và lớp trong: quãng tóc phủ từ chỗ tóc bắt đầu (đường rẽ, xoáy, chân tóc)\n"
+            "tới gốc của Curve (cm, theo đầu cỡ người thật)\n"
             "Gốc bị phủ ít hơn mức này là lớp ngoài, nhiều hơn là lớp trong\n"
             "Tăng lên: nhiều Curve bám mặt ngoài hơn - Giảm xuống: nhiều Curve nằm sát da đầu hơn\n"
             "Kéo xong bấm lại FIT TO BLOCK, lần này chỉ mất vài giây")
@@ -240,6 +245,8 @@ def build(parent, label=" Fit To Hair Block "):
     row = cmds.formLayout(height=BTN_H + 8)
     btn_fit = cmds.button(label="FIT TO BLOCK", h=BTN_H + 8,
                           annotation="Căn chỉnh Curve theo khối tóc mẫu, gốc giữ nguyên\n"
+                                     "Tóc rẽ ngôi, buộc, búi, tết, xoăn đều được, không cần vẽ đường rẽ ngôi\n"
+                                     "Tóc xoăn: Curve đi theo trục lọn, giữ chiều dài đang có, tạo xoăn sau bằng Wave & Curl\n"
                                      "Đang chọn Curve: chỉ căn các Curve đó - Nhận Guide, Curve Generate, Curve vẽ tay,\n"
                                      "Curve hoặc card của tool khác như GS CurveTools\n"
                                      "Không chọn Curve nào: căn nhóm ở ô Curves\n"

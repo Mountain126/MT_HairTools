@@ -147,11 +147,15 @@ Nâng cấp phần Guide và Generate của MT_HairTools (Maya 2023, hair card).
 
 ### Fit To Hair Block (mục 6; `hair_fit_core.py` tính toán, `hair_fit.py` scene, `hair_fit_ui.py` giao diện)
 
-- Nguyên tắc người dùng chốt: hướng Curve lấy từ lọn ngay phía trên gốc của nó, bám đúng lọn đó tới ngọn (không ghép lọn trên toàn đầu); Curve lớp trong (gốc xa đường rẽ, bị tóc phủ) không kéo ra mặt ngoài mà rời da đầu từ từ.
+- Nguyên tắc người dùng chốt: hướng Curve lấy từ lọn ngay phía trên gốc của nó, bám đúng lọn đó tới ngọn (không ghép lọn trên toàn đầu); Curve lớp trong (gốc xa chỗ tóc bắt đầu, bị tóc phủ) không kéo ra mặt ngoài mà rời da đầu từ từ.
 - Không cần numpy, scipy: chỉ Python thuần và `maya.api.OpenMaya` (`MMeshIntersector`, `anyIntersection`). Viết lại từ skill `maya-hair-curves`, số đo trên cùng bộ 139 Curve ngang bản numpy (lệch hướng rời gốc 37.5 độ còn 13.7, bản numpy 13.1).
-- Các bước: gom đỉnh khối tóc vào ô 0.2 cm, bắn tia giữ mặt ngoài, tính hướng lọn từ biến thiên pháp tuyến (`Surface`); lần đường theo lọn cho từng gốc (`flow_paths`); đo quãng tóc phủ (`cover`); hạ lớp trong (`lower`); khớp CV và đẩy khỏi đầu (`fit`).
+- Các bước: gom đỉnh khối tóc vào ô 0.2 cm, bắn tia giữ mặt ngoài, tính phương lọn từ biến thiên pháp tuyến (`Surface`); tìm chiều chảy (`Flow`); lần đường theo lọn cho từng gốc (`flow_paths`); đo quãng tóc phủ (`cover`); hạ lớp trong (`lower`); khớp CV và đẩy khỏi đầu (`fit`).
+- Không bó vào tóc rẽ ngôi (người dùng yêu cầu 2026-12-26: gốc giữ nguyên, hướng chạy theo block, dùng được cho đuôi ngựa, xoăn, búi). Chiều chảy lấy từ chính khối tóc trong `Flow`: tóc dày dần từ gốc ra, tóc xoã thì rủ xuống, rồi lan theo các lọn song song cạnh nhau. Part Line và Flow Curves (attr `isHairFitFlow`, vẽ từ gốc ra ngọn) chỉ là gợi ý, không bắt buộc.
+- Tóc buộc: chỗ có từ 25% dòng tóc từ nhiều phía đổ về là chỗ buộc (`_find_ties`). Curve gom về đó rồi đi tiếp vào thân đuôi, búi hoặc bím (`_through_tie`, `_tail_lines`); búi quấn hơn một vòng rồi dừng. Đuôi không có trong khối tóc thì Curve dừng ở chỗ buộc.
+- Tóc xoăn, tết, khối trơn (`Flow.is_curly`): đi theo trục lọn bằng hướng đã làm mượt, giữ chiều dài Curve trước khi căn (`hairFitLength`). Độ xoăn của Curve Generate tạo sau bằng Wave & Curl; Root Fade lớn hơn 0 thì gốc mới đứng yên khi xoắn.
+- Số đo trên 13 khối tóc tự dựng có đáp án, 139 gốc mỗi khối: Curve chạy ngược 0 tới 1 ở các kiểu có lọn, 7 ở khối trơn. Trên khối tóc thật rẽ ngôi (Test2) so với bản trước: Curve ngoài cắt ngang lọn 2.6% (trước 3.0%), hướng rời gốc lệch 14.7 độ (trước 15.0).
 - Toạ độ quy về đầu chuẩn (`Frame`): bề ngang sọ là bề hẹp nhất của lát cắt, nên không phụ thuộc cỡ đầu, hướng mặt, Y-up hay Z-up, đơn vị scene.
-- Lựa chọn lưu bằng attr trên node: `isHairFitBlock`, `isHairFitHead` (trống thì dùng Proxy), `isHairFitPart`, `isHairFitCurves` (nhóm căn khi không chọn gì, trống thì mọi Curve Generate), `isHairFitKeep`. `hairFitShape` lưu `controlPoints` sau lần căn chỉnh để lần sau nhận ra Curve đã sửa tay và hỏi giữ hay làm lại.
+- Lựa chọn lưu bằng attr trên node: `isHairFitBlock`, `isHairFitHead` (trống thì dùng Proxy), `isHairFitPart`, `isHairFitFlow`, `isHairFitCurves` (nhóm căn khi không chọn gì, trống thì mọi Curve Generate), `isHairFitKeep`. `hairFitShape` lưu `controlPoints` sau lần căn chỉnh để lần sau nhận ra Curve đã sửa tay và hỏi giữ hay làm lại.
 - Ghi vào `controlPoints` bằng phần chênh nên Curve vẫn bám Guide. Một bước Undo `MT_FitToBlock`. Esc trong lúc tính thì scene chưa đổi.
 - Kết quả tính được giữ trong bộ nhớ: đổi Layer Border, Layer Blend rồi bấm lại chỉ vài giây. Mở lại cửa sổ hoặc mở scene khác thì tính lại từ đầu.
 - Khoá thiết lập: `fitBorder` 6.9, `fitBlend` 4.2, `fitCVs` 12.
@@ -295,11 +299,11 @@ Người dùng chốt: 4 lớp Dày, Vừa, Thưa, Mỏng; mỗi Curve là tâm 
 - Bỏ tick "Áp màu..." trả cả curve người dùng tự đặt màu về mặc định; bật thì áp cả curve không phải tóc.
 - Undo/redo nhiều lần rebuild liên tiếp chỉ nhớ hilite của lần gần nhất. Chấm là locator: tắt Show > Locators hoặc Isolate Select thì không hiện.
 - Bản Maya cũ không có `lineWidth`, `hiddenInOutliner`, `MPlug.isDestination`: code có kiểm tra hoặc dự phòng. Plugin cần `MPxDrawOverride` (Maya 2016+). Chưa chạy thử bằng Python 2.7.
-- Fit To Hair Block: các ngưỡng rút từ một kiểu tóc (ngang vai, uốn sóng, rẽ lệch). Chưa thử tóc rất dài, búi, tết, dựng đứng, tóc không có đường rẽ. Khối tóc ít mặt thì Curve ngắn và kém chính xác hơn. Curve nào không tìm được đường thì giữ nguyên, chọn lại bằng menu SELECT. Chưa chạy bằng Python 2.7 và Maya 2025 trở lên (mới kiểm tra cú pháp Python 2.7).
+- Fit To Hair Block: khối tóc thật mới thử một kiểu (ngang vai, uốn sóng, rẽ lệch). Đuôi ngựa, búi, tết, xoăn, vuốt ngược mới thử trên khối tự dựng đơn giản; chưa thử tóc rất dài, dựng đứng, nhiều chỗ buộc. Gốc ngay mép khối tóc có thể không tìm được đường. Bím dài: một phần Curve dừng ở giữa thân bím. Khối tóc ít mặt thì Curve ngắn và kém chính xác hơn. Curve nào không tìm được đường thì giữ nguyên, chọn lại bằng menu SELECT. Chưa chạy bằng Python 2.7 và Maya 2025 trở lên (mới kiểm tra cú pháp Python 2.7).
 
 ## Bước tiếp theo
 
-0c. **Người dùng thử mục "6. Fit To Hair Block"** trên nhánh `claude/project-thread-z3hfbg`, chỉnh Layer Border theo phản hồi, thử thêm vài kiểu tóc, rồi gộp vào `dev_guide`.
+0c. **Người dùng thử mục "6. Fit To Hair Block"** trên nhánh `claude/project-thread-z3hfbg`, chỉnh Layer Border theo phản hồi, thử khối tóc thật của kiểu đuôi ngựa, búi, xoăn (chỗ chạy sai chiều thì gán Flow Curves), rồi gộp vào `dev_guide`.
 
 0a. **Người dùng thử bố cục mới** (4f): kéo lại `install_MT_HairTools.py` vào viewport để có phím Alt + 5 (tool đã nằm đúng chỗ nên bộ cài không chép lại), mở lại cửa sổ.
 0. **Người dùng thử mục "6. Card Layers" bằng chuột thật** (khởi động lại Maya để nạp plugin 1.2): Set mẫu từng lớp, chọn Curve Generate, bấm CREATE LAYERED CARDS, kéo Guide. Cụm tạo từ lần trước vẫn giữ thông số cũ (roll, width x...): xoá rồi tạo lại. Hỏi: khe giữa các thẻ đã vừa chưa; 2 thẻ Thưa trùng dáng khi lớp Thưa chỉ có 1 mẫu có ổn không.

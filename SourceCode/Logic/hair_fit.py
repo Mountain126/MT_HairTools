@@ -9,8 +9,8 @@ toán nằm ở hair_fit_core.py, không cần cài thêm thư viện nào.
   thì nhóm Curve đã gán, hoặc mọi Curve Generate. Guide và Curve của tool khác không bao giờ
   tự bị sửa nếu người dùng không chọn hoặc không gán.
 - Lựa chọn của người dùng lưu bằng attr trên chính node (giống Proxy và Guide) nên theo scene:
-  Hair Block, Head Mesh (bỏ trống thì dùng Proxy Mesh), Part Line, nhóm Curve (bỏ trống thì
-  mọi Curve Generate) và các Curve giữ nguyên.
+  Hair Block, Head Mesh (bỏ trống thì dùng Proxy Mesh), Part Line và Flow Curves (gợi ý chiều
+  chảy, không có cũng được), nhóm Curve (bỏ trống thì mọi Curve Generate), các Curve giữ nguyên.
 - Curve Generate có history: controlPoints là độ lệch cộng thêm vào dáng của node, nên phải
   cộng phần chênh chứ không đặt thẳng vị trí. Cách này đúng cả với Curve không có history, và
   Curve vẫn bám Guide sau khi căn chỉnh.
@@ -33,9 +33,11 @@ PROXY_ATTR = 'isHairCardProxy'
 KEEP_ATTR = 'isHairFitKeep'
 # controlPoints ngay sau lần căn chỉnh gần nhất: khác đi nghĩa là Curve đã được sửa tay
 SHAPE_ATTR = 'hairFitShape'
+# Chiều dài Curve trước khi căn (cm, đầu chuẩn): tóc xoăn giữ chiều dài này, căn lại nhiều lần không bị co
+SIZE_ATTR = 'hairFitLength'
 # Các lựa chọn lưu trong scene: tên vai trò và attr đánh dấu
 ROLES = {'block': 'isHairFitBlock', 'head': 'isHairFitHead', 'part': 'isHairFitPart',
-         'curves': 'isHairFitCurves'}
+         'flow': 'isHairFitFlow', 'curves': 'isHairFitCurves'}
 
 UNDO_CHUNK = 'MT_FitToBlock'
 # Gốc cách da đầu quá mức này (cm, đầu chuẩn) thì không phải Curve mọc trên đầu này
@@ -123,6 +125,7 @@ def set_role(role):
             'block': "Hãy chọn mesh khối tóc mẫu (Hair Block) rồi bấm Set.",
             'head': "Hãy chọn mesh đầu rồi bấm Set.",
             'part': "Hãy chọn một Curve vẽ dọc đường rẽ ngôi rồi bấm Set.",
+            'flow': "Hãy chọn các Curve chỉ hướng (vẽ từ gốc ra ngọn) rồi bấm Set.",
             'curves': "Hãy chọn group chứa Curve (hoặc các Curve) rồi bấm Set."}[role])
     cmds.undoInfo(openChunk=True, chunkName='MT_FitSetup')
     try:
@@ -142,6 +145,11 @@ def clear_role(role):
             _tag(node, ROLES[role], False)
     finally:
         cmds.undoInfo(closeChunk=True)
+
+
+def _flow_shapes():
+    """Shape của các Curve chỉ hướng (Flow Curves)."""
+    return [s for node in role_nodes('flow') for s in _shapes(node, 'nurbsCurve')]
 
 
 def proxy_nodes():
@@ -203,15 +211,16 @@ def _curve_of_mesh(shape):
 
 def _picked_shapes():
     """(mọi curve shape trong vùng chọn, các transform được chọn đích danh). Nhận Curve, CV,
-    group và mesh card; mesh khối tóc, mesh đầu và đường rẽ ngôi thì bỏ qua."""
+    group và mesh card; mesh khối tóc, mesh đầu, đường rẽ ngôi và Curve chỉ hướng thì bỏ qua."""
     setup = set(role_nodes('block') + role_nodes('head') + role_nodes('part') + proxy_nodes())
+    setup.update(_transform(s) for s in _flow_shapes())
     shapes, direct = [], set()
     items = (cmds.ls(selection=True, long=True, objectsOnly=True) or []) + (cmds.ls(hilite=True, long=True) or [])
     for item in items:
         node = _transform(item)
         if not node or node in setup or not cmds.objectType(node, isAType='transform'):
             continue
-        found = _shapes(node, 'nurbsCurve')
+        found = [s for s in _shapes(node, 'nurbsCurve') if _transform(s) not in setup]
         if found:
             if guide_display.curve_shape(node):
                 direct.add(node)
@@ -249,11 +258,11 @@ def pick(selected=None):
             for node in cmds.ls(type=hair_generate.FOLLOW_NODE) or []:
                 shapes += cmds.ls(cmds.listConnections(node + '.outCurves', source=False, destination=True,
                                                        shapes=True) or [], long=True, type='nurbsCurve')
-    part = set(role_nodes('part'))
+    hints = set(role_nodes('part') + [_transform(s) for s in _flow_shapes()])
     out, skipped, seen = [], {}, set()
     for shape in shapes:
         node = _transform(shape)
-        if node in seen or node in part:
+        if node in seen or node in hints:
             continue
         seen.add(node)
         reason = _blocked(node)
@@ -347,8 +356,8 @@ def _finger(points):
     return len(points), hash(tuple(points))
 
 
-def _part_points(node, samples=25):
-    fn = _curve_fn(_shapes(node, 'nurbsCurve')[0])
+def _part_points(shape, samples=25):
+    fn = _curve_fn(shape)
     a, b = fn.knotDomain
     out = []
     for i in range(samples):
@@ -370,11 +379,11 @@ def _load_surface(block, head, tick):
     if _cache['surface_key'] != key:
         clear_cache()
         try:
-            frame, solver = core.build((points, normals, triangles), (head_points, head_triangles),
-                                       [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0)], z_up, tick)
+            frame, surface, skull = core.build((points, normals, triangles),
+                                               (head_points, head_triangles), z_up, tick)
         except ValueError as error:
             raise RuntimeError("{}".format(error))
-        _cache.update(surface_key=key, frame=frame, surface=solver.surface, head=solver.head)
+        _cache.update(surface_key=key, frame=frame, surface=surface, head=skull)
     return _cache['frame'], _cache['surface'], _cache['head']
 
 
@@ -416,17 +425,14 @@ class _Progress(object):
 
 
 def check_setup():
-    """Kiểm tra đủ mesh và đường rẽ ngôi, trả về (block, head, part)."""
+    """Kiểm tra đủ mesh, trả về (block, head)."""
     block = role_nodes('block')
     if not block:
         raise RuntimeError("Chưa có Hair Block: chọn mesh khối tóc mẫu rồi bấm Set.")
     head = role_nodes('head') or proxy_nodes()
     if not head:
         raise RuntimeError("Chưa có Head Mesh: chọn mesh đầu rồi bấm Set, hoặc Set Proxy Mesh ở mục 1.")
-    part = role_nodes('part')
-    if not part:
-        raise RuntimeError("Chưa có Part Line: vẽ một Curve dọc đường rẽ ngôi, chọn nó rồi bấm Set.")
-    return block, head, part[0]
+    return block, head
 
 
 def fit_curves(selected=None, keep=(), border=None, blend=None, cvs=None):
@@ -442,7 +448,7 @@ def fit_curves(selected=None, keep=(), border=None, blend=None, cvs=None):
     border = guide_display.get_setting('fitBorder') if border is None else border
     blend = guide_display.get_setting('fitBlend') if blend is None else blend
     cvs = guide_display.get_setting('fitCVs') if cvs is None else cvs
-    block, head, part = check_setup()
+    block, head = check_setup()
     picked = pick(selected)
     nodes = picked['nodes']
     if not nodes:
@@ -471,8 +477,8 @@ def fit_curves(selected=None, keep=(), border=None, blend=None, cvs=None):
 
     progress = _Progress()
     try:
-        frame, surface, skull = _load_surface(block, head, progress.part(0.0, 0.5))
-        plans = _plan(frame, surface, skull, part, todo, taken, border, blend, progress)
+        frame, surface, skull = _load_surface(block, head, progress.part(0.0, 0.4))
+        plans = _plan(frame, surface, skull, todo, taken, border, blend, progress)
     finally:
         progress.end()
 
@@ -490,10 +496,12 @@ def fit_curves(selected=None, keep=(), border=None, blend=None, cvs=None):
             if not plan['path']:
                 result[plan['fail']].append(node)
                 continue
-            state = _write(node, frame, skull, surface, plan['path'], plan['flip'])
+            size = _wanted_size(node, frame)
+            state = _write(node, frame, skull, plan['path'], plan['flip'])
             if state == 'stuck':
                 result['stuck'].append(node)
                 continue
+            _keep_size(node, size)
             done.append(node)
             weight = plan['weight']
             result['outer' if weight <= 0.02 else 'inner' if weight >= 0.9 else 'middle'].append(node)
@@ -560,16 +568,34 @@ def _root_end(shape, frame, skull):
     return (last, True) if flip else (first, False)
 
 
-def _plan(frame, surface, skull, part, todo, kept, border, blend, progress):
+def _wanted_size(node, frame):
+    """Chiều dài người dùng muốn (cm, đầu chuẩn): chiều dài trước lần căn đầu tiên, hoặc chiều dài
+    hiện tại nếu Curve chưa căn hay đã được sửa tay sau đó."""
+    if cmds.attributeQuery(SIZE_ATTR, node=node, exists=True) and not hand_edited([node]):
+        return cmds.getAttr(node + '.' + SIZE_ATTR)
+    return round(core._arc([frame.to_ref(p) for p in _sample(guide_display.curve_shape(node))])[-1], 1)
+
+
+def _solver(frame, surface, skull, tick):
+    """Solver cho đường rẽ ngôi và các Curve chỉ hướng đang gán (không có cũng được). Giữ lại giữa
+    các lần chạy: căn từng Curve một không phải tìm lại chiều chảy và các lọn phía dưới."""
+    part = [frame.to_ref(p) for node in role_nodes('part')[:1]
+            for p in _part_points(_shapes(node, 'nurbsCurve')[0])]
+    if part and min(p[0] * p[0] + p[2] * p[2] for p in part) > 144.0:
+        raise RuntimeError("Part Line không nằm trên đầu: hãy vẽ Curve dọc đường rẽ ngôi của khối tóc, "
+                           "hoặc bấm x để bỏ gán (không bắt buộc phải có).")
+    hints = [[frame.to_ref(p) for p in _sample(shape)] for shape in _flow_shapes()]
+    key = (part, hints)
+    if _cache['solver_key'] != key:
+        solver = core.Solver(surface, skull, part, hints, tick)
+        _cache.update(solver_key=key, solver=solver, flow_key=None)
+    return _cache['solver']
+
+
+def _plan(frame, surface, skull, todo, kept, border, blend, progress):
     """Tính dáng mới, chưa sửa gì trong scene. Trả về danh sách dict: 'node', 'path' (đường đi từ
     gốc, None nếu không căn được), 'weight' (mức lớp trong), 'flip' (vẽ ngược chiều), 'fail'."""
-    line = [frame.to_ref(p) for p in _part_points(part)]
-    if min(p[0] * p[0] + p[2] * p[2] for p in line) > 144.0:
-        raise RuntimeError("Part Line không nằm trên đầu: hãy vẽ Curve dọc đường rẽ ngôi của khối tóc.")
-    if _cache['solver_key'] != line:
-        # Giữ Solver giữa các lần chạy: căn từng Curve một không phải tìm lại các lọn phía dưới
-        _cache.update(solver_key=line, solver=core.Solver(surface, skull, line), flow_key=None)
-    solver = _cache['solver']
+    solver = _solver(frame, surface, skull, progress.part(0.4, 0.6))
     plans, near = [], []
     for node in todo:
         root, flip = _root_end(guide_display.curve_shape(node), frame, skull)
@@ -586,8 +612,12 @@ def _plan(frame, surface, skull, part, todo, kept, border, blend, progress):
     # Curve giữ nguyên hoặc đã căn chỉnh: Curve mới tránh nằm trùng lên
     taken = [[frame.to_ref(p) for p in _sample(guide_display.curve_shape(n))] for n in kept]
     key = tuple(tuple(round(v, 4) for v in p) for group in [roots] + taken for p in group)
+    sizes = None
+    if solver.uses_size():
+        sizes = [_wanted_size(p['node'], frame) for p in near]
+        key = (key, tuple(sizes))
     if _cache['flow_key'] != key:
-        paths, infos = solver.flow_paths(roots, taken, progress.part(0.5, 0.85))
+        paths, infos = solver.flow_paths(roots, taken, progress.part(0.6, 0.85), sizes)
         tick = progress.part(0.85, 0.92)
         covers = []
         for i, info in enumerate(infos):
@@ -599,7 +629,7 @@ def _plan(frame, surface, skull, part, todo, kept, border, blend, progress):
     for i, plan in enumerate(near):
         tick(i / len(near))
         if paths[i] is not None:
-            plan['path'], plan['weight'] = solver.layered(paths[i], covers[i], infos[i][2], border, blend)
+            plan['path'], plan['weight'] = solver.layered(paths[i], covers[i], infos[i], border, blend)
     return plans
 
 
@@ -628,7 +658,7 @@ def _raise_cvs(nodes, count):
         guide_tool.rebuild_guides(sources, count)
 
 
-def _write(node, frame, skull, surface, path, flip=False):
+def _write(node, frame, skull, path, flip=False):
     """Ghi dáng mới vào controlPoints, gốc giữ nguyên. flip: gốc là CV cuối, chiều Curve giữ
     nguyên. Trả về 'ok', 'sunk' (còn chìm vào đầu) hoặc 'stuck' (Curve không nhận dáng mới,
     ví dụ deformer ghi đè; khi đó CV được trả về như cũ)."""
@@ -641,7 +671,7 @@ def _write(node, frame, skull, surface, path, flip=False):
     if flip:
         knots = [knots[0] + knots[-1] - k for k in reversed(knots)]
     spline = core.Spline(count, fn.degree, knots)
-    goal = core.Solver(surface, skull, [(0, 0, 0), (0, 0, 0)]).fit(spline, path)
+    goal = core.fit_path(skull, spline, path)
     inverse = dag.inclusiveMatrixInverse()
     target = [om2.MPoint(*frame.to_scene(p)) * inverse for p in goal]
     if flip:
@@ -679,7 +709,16 @@ def _write(node, frame, skull, surface, path, flip=False):
     except RuntimeError:
         pass  # node bị khoá không thêm attr được: chỉ mất phần nhận ra Curve sửa tay
     line = spline.points(goal, 100)
-    return 'sunk' if core.Solver.depth_of(skull, line) < 0.0 else 'ok'
+    return 'sunk' if core.depth_of(skull, line) < 0.0 else 'ok'
+
+
+def _keep_size(node, size):
+    try:
+        if not cmds.attributeQuery(SIZE_ATTR, node=node, exists=True):
+            cmds.addAttr(node, longName=SIZE_ATTR, attributeType='double', hidden=True)
+        cmds.setAttr(node + '.' + SIZE_ATTR, size)
+    except RuntimeError:
+        pass  # node bị khoá: lần sau lấy chiều dài đang có
 
 
 def select_last(key):

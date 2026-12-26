@@ -203,10 +203,18 @@ def setup_hotkeys():
     """Gán phím tắt cho MT_HairTools, mỗi phím gán riêng để một phím lỗi không kéo theo phím khác."""
     ensure_editable_hotkey_set()
 
+    # Bản trước gán Grab vào Alt+5: trả phím đó về lệnh mặc định của Maya (bật, tắt
+    # Wireframe on Shaded), nhưng chỉ khi phím đó vẫn đang là Grab
+    try:
+        if cmds.hotkey("5", query=True, altModifier=True, name=True) == "MT_GrabGuide_RTC_NameCmd":
+            cmds.hotkey(keyShortcut="5", altModifier=True, name="NameComToggle_WireframeOnShaded")
+    except Exception as e:
+        cmds.warning(u"Không gỡ được phím tắt cũ Alt+5 của Grab: {0}".format(e))
+
     hotkeys = [
+        ("2", True, "MT_GrabGuide_RTC_NameCmd"),
         ("3", True, "MT_SnapCurve_RTC_NameCmd"),
         ("4", True, "MT_SnapCV0_RTC_NameCmd"),
-        ("5", True, "MT_GrabGuide_RTC_NameCmd"),
         ("0", False, "MT_SelectionCounterUI_RTC_NameCmd"),
     ]
     for key, use_alt, name_cmd in hotkeys:

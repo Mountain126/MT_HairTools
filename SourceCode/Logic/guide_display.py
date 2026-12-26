@@ -47,6 +47,7 @@ DEFAULTS = {
     'dotSelColor': (0.0, 1.0, 0.2), # Màu chấm CV đang chọn
     'grabRadius': 80.0,     # Bán kính brush của Grab Guide, tính bằng pixel
     'grabSelectRadius': 30.0,  # Bán kính brush khi giữ Ctrl / Ctrl + Shift để quét chọn Guide (pixel)
+    'grabSmooth': 0.0,      # Giữ Shift + kéo: mức làm mượt dáng (phần trăm), 0 là chỉ dàn đều CV
     'guideCVs': 5,          # Ô CVs: số CV của Guide cắm mới và của Curve Generate
     'grabKeepLength': 1,    # Grab Guide giữ nguyên độ dài từng đoạn của Guide
     'grabCollide': 1,       # Grab Guide đẩy CV bị kéo chìm vào Proxy ra ngoài bề mặt
@@ -161,6 +162,7 @@ SETTING_CONTROLS = {
     'grabRadius': (('floatSliderGrp', 'mt_grab_radius'), ('floatSliderGrp', 'mt_ts_grab_radius')),
     'grabSelectRadius': (('floatSliderGrp', 'mt_grab_select_radius'),
                          ('floatSliderGrp', 'mt_ts_select_radius')),
+    'grabSmooth': (('floatSliderGrp', 'mt_grab_smooth'), ('floatSliderGrp', 'mt_ts_grab_smooth')),
     'grabKeepLength': (('checkBox', 'mt_grab_keep_length'), ('checkBox', 'mt_ts_keep_length')),
     'grabCollide': (('checkBox', 'mt_grab_collide'), ('checkBox', 'mt_ts_collide')),
 }
@@ -1024,17 +1026,20 @@ def show_brush(camera, x, y, radius, view=None, force=False, label=None, color=N
     _refresh_view(view, force)
 
 
-def set_brush_color(color=None, view=None, radius=None):
+def set_brush_color(color=None, view=None, radius=None, label=None):
     """Đổi màu vòng brush đang hiện (giữ nguyên chỗ), None thì về BRUSH_COLOR.
-    radius: đổi luôn bán kính (pixel), None thì giữ cỡ cũ."""
+    radius: đổi luôn bán kính (pixel), None thì giữ cỡ cũ. label: chữ cạnh vòng brush,
+    None thì bỏ chữ."""
     module = _brush_module()
     if module.brush is None:
         return
     color = color or BRUSH_COLOR
     same_radius = radius is None or abs(module.brush.get('radius', 0.0) - float(radius)) < 1e-6
-    if tuple(module.brush.get('color') or ()) == tuple(color) and same_radius:
+    if tuple(module.brush.get('color') or ()) == tuple(color) and same_radius \
+            and module.brush.get('label') == label:
         return
     module.brush['color'] = color
+    module.brush['label'] = label
     if radius is not None:
         module.brush['radius'] = float(radius)
     if view is None:

@@ -21,6 +21,10 @@
 - Giữ Shift rồi kéo chuột trái (như Shift để Smooth của Sculpt): relax các CV
   trong vòng brush, CV trượt dọc theo Guide cho cách đều nhau mà giữ dáng; gốc và
   ngọn đứng yên. Bật "Giữ độ dài" thì sau mỗi lần relax kéo Guide về độ dài cũ.
+  Mức smooth (thiết lập "grabSmooth", 0 đến 100%) lớn hơn 0 thì ngoài dàn đều còn làm
+  mượt dáng: chỗ gãy, lượn nhỏ phẳng ra trước, tô lâu thì curve thẳng dần. Bật "Giữ độ
+  dài" thì sợi giữ độ dài thật nên ngọn vươn ra, tắt thì ngọn đứng yên và sợi ngắn lại.
+- Giữ Shift rồi kéo chuột giữa lên, xuống: tăng, giảm mức smooth.
 - Phạm vi: không chọn Guide nào thì brush tác động mọi Guide đang hiện; đang chọn
   Guide (transform, shape, CV, group chứa Guide hoặc Guide ở chế độ Control Vertex)
   thì chỉ tác động các Guide đó.
@@ -34,6 +38,8 @@
 - Mỗi lần kéo là một bước undo. Q (hoặc chọn tool khác): thoát.
 """
 from __future__ import unicode_literals
+
+import math
 
 import maya.cmds as cmds
 import maya.api.OpenMaya as om2
@@ -63,6 +69,14 @@ COLLIDE_OFFSET_RATIO = 0.002
 # Mỗi lần chuột di chuyển khi relax, CV ở tâm brush đi được phần này quãng đường
 # tới vị trí cách đều (mép brush đi ít hơn theo falloff)
 RELAX_STRENGTH = 0.3
+# Độ mạnh của phép làm mượt ở mức smooth 100%. Lượn càng nhỏ thì phẳng càng nhanh.
+SMOOTH_RATE = 0.6
+# Mỗi lần chuột di chuyển, CV ở tâm brush đi được phần này quãng đường tới chỗ mượt
+SMOOTH_STEP = 0.35
+# Smooth có giữ độ dài mà CV bị Proxy đẩy ra: số lượt chỉnh lại độ dài tối đa
+COLLIDE_PASSES = 4
+# Giữ Shift + kéo chuột giữa: mỗi pixel đổi bao nhiêu phần trăm mức smooth
+SMOOTH_PER_PIXEL = 0.5
 
 # Giữ qua các lần reload để còn gỡ được event filter cũ
 _grab = globals().get('_grab', {})
@@ -93,6 +107,22 @@ def set_radius(value, select=False):
     value = min(max(float(value), MIN_RADIUS), MAX_RADIUS)
     guide_display.set_setting(RADIUS_SETTINGS[bool(select)], value)
     return value
+
+
+def get_smooth():
+    """Mức smooth khi giữ Shift + kéo (phần trăm), 0 là chỉ dàn đều CV."""
+    return min(max(float(guide_display.get_setting('grabSmooth')), 0.0), 100.0)
+
+
+def set_smooth(value):
+    value = min(max(float(value), 0.0), 100.0)
+    guide_display.set_setting('grabSmooth', value)
+    return value
+
+
+def _smooth_label(value):
+    """Chữ hiện cạnh vòng brush (plugin chỉ vẽ được chữ ASCII)."""
+    return 'Smooth {0:d}%'.format(int(round(value)))
 
 
 def _is_select_action(action):
@@ -596,8 +626,170 @@ def _restore_length(points, length):
     return result
 
 
-def _relax_strand(strand, strength, keep_length, mesh_fn, offset):
-    """Vị trí mới của các CV sau một bước relax theo mức ảnh hưởng của brush."""
+def _smooth_points(points, weights, smooth):
+    """Làm mượt dáng: mỗi CV bị kéo về giữa hai CV bên cạnh, gốc và ngọn đứng yên.
+
+    Giải một lần cho cả curve (hệ ba đường chéo) thay vì lặp nhiều vòng, nên mức nào
+    cũng không bị rung. Mức kéo tính theo số CV để curve ít hay nhiều CV mượt đi nhanh
+    như nhau. Mức smooth lấy bình phương để đoạn đầu của thanh kéo chỉnh được mịn.
+    """
+    count = len(points)
+    if count < 3 or smooth <= 0.0:
+        return list(points)
+    rate = SMOOTH_RATE * (smooth / 100.0) ** 2 / (1.0 - math.cos(math.pi / (count - 1)))
+    follow = [0.0]
+    values = [om2.MVector(points[0])]
+    for i in range(1, count - 1):
+        pull = 0.5 * rate * min(max(weights[i], 0.0), 1.0)
+        pivot = 1.0 + 2.0 * pull - pull * follow[i - 1]
+        follow.append(pull / pivot)
+        values.append((om2.MVector(points[i]) + values[i - 1] * pull) * (1.0 / pivot))
+    result = list(points)
+    for i in range(count - 2, 0, -1):
+        result[i] = om2.MPoint(values[i] + om2.MVector(result[i + 1]) * follow[i])
+    return result
+
+
+def _length_rows(fn, count):
+    """Hàm cơ sở tại các điểm mẫu dọc curve: danh sách (CV đầu tiên, các hệ số), để đo
+    độ dài curve từ vị trí CV mà không phải ghi CV vào scene."""
+    degree = fn.degree
+    knots = _full_knots(fn)
+    start, end = fn.knotDomain
+    samples = max(2, fn.numSpans * SAMPLES_PER_SPAN + 1)
+    rows = []
+    for k in range(samples):
+        u = start + (end - start) * k / float(samples - 1)
+        span = _find_span(count - 1, degree, u, knots)
+        rows.append((span - degree, _basis(span, u, degree, knots)))
+    return rows
+
+
+def _curve_length(rows, points):
+    """Độ dài thật của curve (không phải của đường gấp khúc nối các CV)."""
+    coords = [(p.x, p.y, p.z) for p in points]
+    total = 0.0
+    last = None
+    for first, values in rows:
+        x = y = z = 0.0
+        for j, value in enumerate(values):
+            px, py, pz = coords[first + j]
+            x += px * value
+            y += py * value
+            z += pz * value
+        if last is not None:
+            total += ((x - last[0]) ** 2 + (y - last[1]) ** 2 + (z - last[2]) ** 2) ** 0.5
+        last = (x, y, z)
+    return total
+
+
+def _keep_curve_length(strand, points):
+    """Đưa curve về độ dài thật lúc bắt đầu tô: chỉ co giãn các đoạn trong vòng brush,
+    phần ngoài vòng giữ nguyên dáng và dời theo.
+
+    Phải đo độ dài thật của curve: đường gấp khúc nối CV của sợi đang lượn dài hơn sợi
+    nhiều, giữ độ dài đường gấp khúc thì smooth xong sợi dài hẳn ra.
+    """
+    entry = strand['entry']
+    if 'length_rows' not in entry:
+        rows = _length_rows(om2.MFnNurbsCurve(entry['path']), len(points))
+        entry['length_rows'] = rows
+        entry['length'] = _curve_length(rows, strand['orig'])
+    rows = entry['length_rows']
+    weights = strand['weights']
+    edges = [points[i] - points[i - 1] for i in range(1, len(points))]
+    shares = [min(max(weights[i - 1], weights[i]), 1.0) for i in range(1, len(points))]
+    reach = sum(edge.length() * share for edge, share in zip(edges, shares))
+    current = _curve_length(rows, points)
+    missing = entry['length'] - current
+    if reach < 1e-8 or abs(missing) < 1e-9:
+        return points
+
+    def stretched(amount):
+        result = [points[0]]
+        for edge, share in zip(edges, shares):
+            result.append(result[-1] + edge * (1.0 + amount * share))
+        return result
+
+    # Thử một lần rồi chỉnh theo tỉ lệ. Phần lệch rất nhỏ còn lại được bù ở bước sau vì
+    # luôn so với độ dài lúc bắt đầu tô.
+    first = min(max(missing / reach, -0.5), 1.0)
+    gained = _curve_length(rows, stretched(first)) - current
+    if gained * missing <= 0.0:
+        return points
+    return stretched(min(max(first * missing / gained, -0.5), 1.0))
+
+
+def _surface_gap(mesh_fn, point):
+    """(khoảng cách có dấu tới Proxy, điểm gần nhất, hướng ra ngoài), khoảng cách âm là
+    nằm trong Proxy. None nếu không tính được."""
+    try:
+        closest, normal, _ = mesh_fn.getClosestPointAndNormal(point, om2.MSpace.kWorld)
+    except RuntimeError:
+        return None
+    closest = om2.MPoint(closest)
+    normal = om2.MVector(normal).normal()
+    away = point - closest
+    gap = away.length()
+    if away * normal < 0.0:
+        return -gap, closest, normal
+    return gap, closest, (away / gap if gap > 1e-6 else normal)
+
+
+def _keep_outside(points, orig, mesh_fn, offset, floors):
+    """Giữ các CV vừa đổi chỗ không lún vào gần Proxy hơn trước (sửa thẳng vào points).
+
+    Mỗi CV có mức sàn riêng: khoảng cách tới Proxy trước bước này, tối đa là offset. Dùng
+    một mức cố định cho mọi CV (như _push_out) thì CV lún dần từ offset về 0 rồi bật ra,
+    lặp mãi, nhìn như bị rung. floors: mức sàn đã tính của lần tô này, theo chỉ số CV.
+    Trả về True nếu có CV phải dời đáng kể.
+    """
+    pushed = False
+    for i in range(1, len(points)):
+        if points[i].distanceTo(orig[i]) <= 1e-6:
+            continue
+        found = _surface_gap(mesh_fn, points[i])
+        if found is None or found[0] >= offset:
+            continue
+        if i not in floors:
+            before = _surface_gap(mesh_fn, orig[i])
+            # CV vốn đã chìm trong Proxy thì đưa hẳn ra ngoài
+            floors[i] = offset if before is None or before[0] < 0.0 else min(before[0], offset)
+        gap, closest, away = found
+        if gap < floors[i]:
+            points[i] = closest + away * floors[i]
+            pushed = pushed or floors[i] - gap > offset * 0.01
+    return pushed
+
+
+def _smooth_strand(strand, points, smooth, keep_length, mesh_fn, offset):
+    """Một bước làm mượt dáng, tính tiếp từ points (CV đã dàn đều)."""
+    targets = _smooth_points(points, strand['weights'], smooth)
+    result = list(points)
+    for i in range(1, len(points)):
+        # Mỗi bước chỉ đi một phần tới chỗ mượt, mép brush đi ít hơn: brush lướt tới CV
+        # nào thì CV đó bắt đầu dời từ từ chứ không nhảy một phát
+        amount = SMOOTH_STEP * min(max(strand['weights'][i], 0.0), 1.0)
+        result[i] = points[i] + (targets[i] - points[i]) * amount
+    if keep_length:
+        result = _keep_curve_length(strand, result)
+    if mesh_fn is None:
+        return result
+    floors = {}
+    pushed = _keep_outside(result, strand['orig'], mesh_fn, offset, floors)
+    for _ in range(COLLIDE_PASSES):
+        if not (pushed and keep_length):
+            break
+        # Đẩy ra khỏi Proxy làm sợi dài thêm: kéo về độ dài cũ rồi xét lại, không thì
+        # tô nhiều lần trên tóc nằm sát đầu sợi sẽ dài dần
+        result = _keep_curve_length(strand, result)
+        pushed = _keep_outside(result, strand['orig'], mesh_fn, offset, floors)
+    return result
+
+
+def _relax_strand(strand, strength, keep_length, mesh_fn, offset, smooth=0.0):
+    """Vị trí mới của các CV sau một bước relax theo mức ảnh hưởng của brush.
+    smooth: mức làm mượt dáng (phần trăm), 0 thì chỉ dàn đều CV."""
     orig = strand['orig']
     weights = strand['weights']
     targets = _relax_targets(orig)
@@ -605,6 +797,8 @@ def _relax_strand(strand, strength, keep_length, mesh_fn, offset):
     for i in range(1, len(orig)):
         amount = min(max(weights[i] * strength, 0.0), 1.0)
         result.append(orig[i] + (targets[i] - orig[i]) * amount)
+    if smooth > 0.0:
+        return _smooth_strand(strand, result, smooth, keep_length, mesh_fn, offset)
     if keep_length:
         result = _restore_length(result, _polyline_length(orig))
     if mesh_fn is not None:
@@ -657,6 +851,45 @@ def _show_resize(view, radius, label=True):
     guide_display.show_brush(_camera_name(view), cx, cy, radius, view, force=True,
                              label='{0:d}'.format(int(round(radius))) if label else None,
                              color=_grab.get('resize_color'))
+
+
+def _begin_smooth_drag(view, mx, my):
+    """Giữ Shift + chuột giữa: kéo lên, xuống để tăng, giảm mức smooth."""
+    _grab.update({
+        'mode': 'smooth',
+        'view': view,
+        'center': (mx, my),
+        'last_y': my,
+        'smooth': get_smooth(),
+    })
+    _show_smooth(view, _grab['smooth'])
+
+
+def _drag_smooth(view, my):
+    # Cộng dồn từng đoạn: kéo quá 0 hay 100 rồi kéo ngược lại thì số đổi ngay
+    value = _grab['smooth'] + (my - _grab['last_y']) * SMOOTH_PER_PIXEL
+    _grab['smooth'] = min(max(value, 0.0), 100.0)
+    _grab['last_y'] = my
+    _show_smooth(view, _grab['smooth'])
+
+
+def _show_smooth(view, value):
+    """Vẽ lại ngay vòng brush ở chỗ bấm chuột, kèm mức smooth đang chỉnh."""
+    cx, cy = _grab['center']
+    guide_display.show_brush(_camera_name(view), cx, cy, get_radius(), view, force=True,
+                             label=_smooth_label(value), color=_action_color('relax'))
+
+
+def _end_smooth_drag():
+    """Thả chuột: lưu mức smooth, cập nhật các ô, vòng brush về kiểu của phím còn giữ."""
+    guide_display.sync_controls('grabSmooth', set_smooth(_grab['smooth']))
+    mods = cmds.getModifiers()
+    action = _action(bool(mods & 1), bool(mods & 4))
+    cx, cy = _grab['center']
+    view = _grab['view']
+    guide_display.show_brush(_camera_name(view), cx, cy, get_radius(_is_select_action(action)),
+                             view, force=True, label=_action_label(action),
+                             color=_action_color(action))
 
 
 # ---------------------------------------------------------------------------
@@ -904,7 +1137,8 @@ def _collide_setup(mesh_fn):
 
 
 def _begin_relax(view, mx, my):
-    """Giữ Shift + chuột trái: relax CV trong vòng brush, cả lần kéo là 1 bước undo."""
+    """Giữ Shift + chuột trái: relax (và smooth nếu mức smooth lớn hơn 0) CV trong vòng
+    brush, cả lần kéo là 1 bước undo."""
     mesh_fn = guide_tool._get_mesh_fn(_grab.get('get_proxy_mesh'))
     collide_fn, offset = _collide_setup(mesh_fn)
     _grab.update({
@@ -913,6 +1147,7 @@ def _begin_relax(view, mx, my):
         'mesh_fn': collide_fn,
         'offset': offset,
         'keep_length': bool(guide_display.get_setting('grabKeepLength')),
+        'smooth': get_smooth(),
         'relax_guides': [],
         'entries': _entries(_brush_scope()),
     })
@@ -925,6 +1160,7 @@ def _relax_step(view, mx, my):
     """Một bước relax tại vị trí brush (mx, my). Trả về số Guide bị relax."""
     radius = get_radius()
     guide_display.show_brush(_camera_name(view), mx, my, radius, view,
+                             label=_smooth_label(_grab['smooth']),
                              color=guide_display.RELAX_BRUSH_COLOR)
     strands, _ = _collect_strands(view, mx, my, radius, _grab.get('proxy_fn'),
                                   entries=_grab['entries'])
@@ -932,7 +1168,7 @@ def _relax_step(view, mx, my):
     added = False
     for strand in strands:
         points = _relax_strand(strand, RELAX_STRENGTH, _grab['keep_length'],
-                               _grab['mesh_fn'], _grab['offset'])
+                               _grab['mesh_fn'], _grab['offset'], _grab['smooth'])
         _apply_strand(strand, points)
         _invalidate(strand['entry'])
         if strand['guide'] not in touched:
@@ -1000,11 +1236,18 @@ def _action_color(action):
     }.get(action, guide_display.BRUSH_COLOR)
 
 
+def _action_label(action):
+    """Chữ cạnh vòng brush: giữ Shift thì hiện mức smooth, còn lại không có chữ."""
+    return _smooth_label(get_smooth()) if action == 'relax' else None
+
+
 def _press(button, view, src, direction, mx, my, action='grab'):
     """Giữ B + chuột trái (như bút Sculpt của Maya): đổi cỡ brush. Chuột giữa: dời
-    Guide trên bề mặt Proxy. Chuột trái: kéo Guide; Shift: relax CV; Ctrl: bỏ chọn;
-    Ctrl + Shift: chọn thêm."""
-    if button == 2:
+    Guide trên bề mặt Proxy; Shift + chuột giữa: đổi mức smooth. Chuột trái: kéo Guide;
+    Shift: relax, smooth CV; Ctrl: bỏ chọn; Ctrl + Shift: chọn thêm."""
+    if button == 2 and action == 'relax':
+        _begin_smooth_drag(view, mx, my)
+    elif button == 2:
         _begin_move(view, src, direction, mx, my)
     elif button == 1 and _grab.get('resize_key'):
         _begin_resize(view, mx, my, action)
@@ -1061,6 +1304,8 @@ def _on_drag():
         view, src, direction, mx, my = _cursor(False)
         if mode == 'resize':
             _drag_resize(view, mx)
+        elif mode == 'smooth':
+            _drag_smooth(view, my)
         elif mode == 'relax':
             _drag_relax(view, mx, my)
         elif mode in ('select', 'deselect'):
@@ -1084,6 +1329,11 @@ def _on_release():
         # Thả chuột thì bỏ số bán kính, vòng brush vẫn ở chỗ cũ
         try:
             _show_resize(_grab['view'], get_radius(select), label=False)
+        except (KeyError, RuntimeError):
+            pass
+    elif _grab.get('mode') == 'smooth':
+        try:
+            _end_smooth_drag()
         except (KeyError, RuntimeError):
             pass
     _end_stroke()
@@ -1140,6 +1390,7 @@ if QtCore is not None:
             action = _hover_action(event.modifiers())
             guide_display.show_brush(_camera_name(view), x, y,
                                      get_radius(_is_select_action(action)), view,
+                                     label=_action_label(action),
                                      color=_action_color(action))
 
     class _ResizeKeyFilter(QtCore.QObject):
@@ -1175,7 +1426,8 @@ if QtCore is not None:
                             ctrl = pressed
                         action = _action(shift, ctrl)
                         guide_display.set_brush_color(_action_color(action),
-                                                      radius=get_radius(_is_select_action(action)))
+                                                      radius=get_radius(_is_select_action(action)),
+                                                      label=_action_label(action))
                     return False
                 if kind not in self.KEY_EVENTS or event.key() != QtCore.Qt.Key_B:
                     return False
@@ -1311,7 +1563,7 @@ def show_target_message():
         try:
             cmds.inViewMessage(
                 assistMessage=("Grab: không chọn gì thì uốn Guide, đang chọn thì uốn đúng các curve đang chọn "
-                               "(Guide hay Curve) - Shift + kéo: relax CV - Ctrl + kéo: bỏ chọn - "
+                               "(Guide hay Curve) - Shift + kéo: relax, smooth - Shift + chuột giữa kéo lên xuống: mức smooth - Ctrl + kéo: bỏ chọn - "
                                "Ctrl + Shift + kéo: chọn thêm - chuột giữa: dời trên Proxy - "
                                "giữ B + kéo ngang: cỡ brush (Ctrl + B: cỡ bút chọn) - Q để thoát"),
                 position='topCenter',
@@ -1323,7 +1575,8 @@ def show_target_message():
     try:
         cmds.inViewMessage(
             assistMessage=("Grab: đang uốn {0} (Guide Mode {1}) - kéo chuột trái: uốn {0} (đang chọn thì chỉ uốn {0} đó) - "
-                           "Shift + kéo: relax CV - Ctrl + kéo: bỏ chọn - Ctrl + Shift + kéo: chọn thêm - "
+                           "Shift + kéo: relax, smooth - Shift + chuột giữa kéo lên xuống: mức smooth - "
+                           "Ctrl + kéo: bỏ chọn - Ctrl + Shift + kéo: chọn thêm - "
                            "chuột giữa: dời {0} trên Proxy - giữ B + kéo ngang: cỡ brush (Ctrl + B: cỡ bút chọn) - "
                            "Q để thoát").format(label, 'OFF' if curve_mode() else 'ON'),
             position='topCenter',

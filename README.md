@@ -13,7 +13,7 @@
      including OneDrive or another drive
    - rename an existing older copy to MT_HairTools_backup_<date_time> instead of deleting it
    - add the MT_HairTools and MT_ReplaceMesh buttons to the current shelf
-   - set up the hotkeys (Alt+3 Snap Curve, Alt+4 Snap CV0, Alt+5 Grab, 0 Selection Counter)
+   - set up the hotkeys (Alt+2 Grab, Alt+3 Snap Curve, Alt+4 Snap CV0, 0 Selection Counter)
 
 4. Done!!! After the install you can delete the downloaded folder.
    If an older copy was replaced, restart Maya to load the new code.

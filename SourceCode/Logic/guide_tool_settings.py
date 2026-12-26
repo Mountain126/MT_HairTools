@@ -31,7 +31,8 @@ TOOL_TITLES = {
 # Thiết lập trả về mặc định khi bấm Reset Tool
 RESET_KEYS = {
     guide_tool.CONTEXT_NAME: ('guideCVs',),
-    guide_grab.CONTEXT_NAME: ('grabRadius', 'grabSelectRadius', 'grabKeepLength', 'grabCollide'),
+    guide_grab.CONTEXT_NAME: ('grabRadius', 'grabSelectRadius', 'grabSmooth', 'grabKeepLength',
+                               'grabCollide'),
 }
 
 _MODULE = 'SourceCode.Logic.guide_tool_settings'
@@ -181,6 +182,13 @@ def _build_grab():
                         dragCommand=lambda v: logic.change_grab_select_radius(v, 'mt_ts_select_radius'),
                         changeCommand=lambda v: logic.change_grab_select_radius(v, 'mt_ts_select_radius'))
 
+    cmds.floatSliderGrp('mt_ts_grab_smooth', label='Smooth %', field=True,
+                        minValue=0.0, maxValue=100.0, precision=0, value=guide_grab.get_smooth(),
+                        columnWidth3=(LABEL_WIDTH, 45, 150), columnAlign3=('right', 'left', 'left'),
+                        annotation="Mức làm mượt dáng khi giữ Shift + kéo chuột trái\n0: chỉ dàn CV cách đều, giữ dáng\nGiữ Shift + kéo chuột giữa lên, xuống để đổi nhanh",
+                        dragCommand=lambda v: logic.change_grab_smooth(v, 'mt_ts_grab_smooth'),
+                        changeCommand=lambda v: logic.change_grab_smooth(v, 'mt_ts_grab_smooth'))
+
     _section('Tuỳ chọn')
     cmds.checkBox('mt_ts_keep_length', label="Giữ độ dài",
                   value=bool(guide_display.get_setting('grabKeepLength')),
@@ -195,7 +203,8 @@ def _build_grab():
         "(mọi dòng dưới áp dụng cho Guide hoặc Curve theo chế độ)",
         "Kéo chuột trái: uốn Guide, gốc giữ nguyên trên Proxy",
         "Đang chọn Guide thì chỉ tác động các Guide đó",
-        "Shift + kéo: relax CV (dàn CV cách đều)",
+        "Shift + kéo: dàn CV cách đều, Smooth % lớn hơn 0 thì làm mượt dáng",
+        "Shift + kéo chuột giữa lên, xuống: tăng, giảm Smooth %",
         "Ctrl + kéo: bỏ chọn Guide quét qua",
         "Ctrl + Shift + kéo: chọn thêm Guide quét qua",
         "Kéo chuột giữa: dời Guide trên bề mặt Proxy, gốc luôn bám bề mặt",

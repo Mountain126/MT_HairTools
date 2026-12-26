@@ -289,6 +289,10 @@ def change_grab_select_radius(value, source='mt_grab_select_radius'):
     value = guide_grab.set_radius(value, select=True)
     guide_display.sync_controls('grabSelectRadius', value, skip=(source,))
 
+def change_grab_smooth(value, source='mt_grab_smooth'):
+    value = guide_grab.set_smooth(value)
+    guide_display.sync_controls('grabSmooth', value, skip=(source,))
+
 def is_rebuilding_guides():
     return guide_tool.is_rebuilding()
 

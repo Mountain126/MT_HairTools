@@ -410,7 +410,7 @@ def show_ui():
                       changeCommand=lambda v: logic.rebuild_guides_change(v))
     cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
     cmds.button(label="Grab", h=btn_H,
-                annotation="Uốn dáng Guide hoặc Curve bằng brush (giống Grab của Sculpt)\nPhím tắt mặc định: Alt + 5\n" + ("Không chọn gì: uốn Guide - Đang chọn: chỉ uốn các curve đang chọn (Guide lẫn Curve thường)\n" if not logic.guide_mode_enabled() else "Guide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường (Curve Generate, Curve vẽ tay)\nĐổi Guide Mode ngay trong lúc đang Grab, không cần thoát tool\n") + "Kéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc giữ nguyên trên Proxy\nShift + kéo chuột trái: relax CV (dàn CV cách đều, giữ dáng)\nĐang chọn Guide (Curve) thì chỉ tác động các curve đó\nCtrl + kéo: bỏ chọn curve quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời curve trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
+                annotation="Uốn dáng Guide hoặc Curve bằng brush (giống Grab của Sculpt)\nPhím tắt mặc định: Alt + 2\n" + ("Không chọn gì: uốn Guide - Đang chọn: chỉ uốn các curve đang chọn (Guide lẫn Curve thường)\n" if not logic.guide_mode_enabled() else "Guide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường (Curve Generate, Curve vẽ tay)\nĐổi Guide Mode ngay trong lúc đang Grab, không cần thoát tool\n") + "Kéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc giữ nguyên trên Proxy\nShift + kéo chuột trái: dàn CV cách đều, Smooth % lớn hơn 0 thì làm mượt dáng\nShift + kéo chuột giữa lên, xuống: tăng, giảm Smooth %\nĐang chọn Guide (Curve) thì chỉ tác động các curve đó\nCtrl + kéo: bỏ chọn curve quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời curve trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
                 command=lambda _: grab_guide())
     if logic.guide_mode_enabled():
         guide_mode_btn = cmds.button('mt_guide_mode_btn', label="Guide Mode: ON", h=btn_H,
@@ -435,6 +435,10 @@ def show_ui():
                         annotation="Bán kính vòng brush khi giữ Ctrl (bỏ chọn Guide) hoặc Ctrl + Shift (chọn thêm Guide), tính bằng pixel\nKhi đang Grab: giữ Ctrl + B rồi kéo chuột trái sang ngang để đổi nhanh",
                         dragCommand=lambda v: logic.change_grab_select_radius(v),
                         changeCommand=lambda v: logic.change_grab_select_radius(v))
+    cmds.floatSliderGrp('mt_grab_smooth', label='Smooth %       ', field=True, minValue=0.0, maxValue=100.0, precision=0, value=logic.get_guide_display_setting('grabSmooth'), columnWidth3=(85, 45, 150),
+                        annotation="Mức làm mượt dáng khi đang Grab và giữ Shift + kéo chuột trái\n0: chỉ dàn CV cách đều, giữ dáng\nCàng cao càng mượt nhanh, tô lâu thì curve thẳng dần\nKhi đang Grab: giữ Shift rồi kéo chuột giữa lên, xuống để đổi nhanh",
+                        dragCommand=lambda v: logic.change_grab_smooth(v),
+                        changeCommand=lambda v: logic.change_grab_smooth(v))
     cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
     cmds.checkBox('mt_grab_keep_length', label="Giữ độ dài", value=bool(logic.get_guide_display_setting('grabKeepLength')),
                   annotation="Grab chỉ uốn Guide (Curve), không làm dài ra hay ngắn lại\nTắt: kéo được dài ra, gốc vẫn giữ trên Proxy (Shift + kéo để relax lại CV)",
@@ -443,7 +447,7 @@ def show_ui():
                   annotation="CV bị kéo chìm vào Proxy được đẩy ra ngoài bề mặt",
                   changeCommand=lambda v: logic.set_grab_option('grabCollide', v))
     cmds.setParent('..')
-    cmds.text(label="Phím tắt mặc định (có thể gán lại phím tắt khác trong Hotkeys):\nAlt + 3 (Snap Cur2Prx)\nAlt + 4 (Snap cv[0]2Prx)\nAlt + 5 (Grab)", align="left", font="obliqueLabelFont")
+    cmds.text(label="Phím tắt mặc định (có thể gán lại phím tắt khác trong Hotkeys):\nAlt + 2 (Grab)\nAlt + 3 (Snap Cur2Prx)\nAlt + 4 (Snap cv[0]2Prx)", align="left", font="obliqueLabelFont")
     update_guide_mode_button()
     cmds.setParent('..')
 

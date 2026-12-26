@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Hair card bám theo curve (mục Card Layers của cửa sổ MT_HairTools).
+"""Hair card bám theo curve, bản cũ của mục Card Layers (node mtHairCard).
+
+Từ 2026-12-26 mục Card Layers dùng card GS CurveTools (gs_card_layers.py). File này còn để mở,
+nhân bản và bake card đã tạo trong scene cũ, và cho gs_card_layers dùng chung phần chia group bake.
 
 Mỗi Curve (Curve Generate hoặc Curve vẽ tay, không tính Guide) có một card. Card là mesh do
 node mtHairCard (plugin SourceCode/Plugins/MT_HairCard.py) dựng từ curve, nên kéo CV hay

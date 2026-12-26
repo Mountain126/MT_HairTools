@@ -637,7 +637,7 @@ def show_ui():
     hair_fit_ui.build(column_main, label=" 6. Fit To Hair Block ")
 
     # ----------------------------------------
-    # 7. Nhóm Card Layers: card nhiều lớp bám Curve, mỗi thẻ đúng như mesh mẫu của lớp
+    # 7. Nhóm Card Layers: card GS CurveTools nhiều lớp bám Curve
     # ----------------------------------------
     hair_card_ui.build(column_main, label=" 7. Card Layers ")
 
@@ -717,7 +717,7 @@ def show_ui():
 
     # Mở scene khác thì ô tên mẫu của Card Layers, các ô của Fit To Hair Block đọc lại theo scene
     for event in ("SceneOpened", "NewSceneOpened"):
-        cmds.scriptJob(event=(event, hair_card_ui.refresh_template), parent=window)
+        cmds.scriptJob(event=(event, hair_card_ui.scene_changed), parent=window)
         cmds.scriptJob(event=(event, hair_fit_ui.scene_changed), parent=window)
 
     # Mở, thu gọn mục nào thì cửa sổ đo lại bề ngang

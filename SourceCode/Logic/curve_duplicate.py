@@ -7,7 +7,7 @@
   nên vẫn bám Guide độc lập với curve gốc. Phần chỉnh tay (tweak) được chép sang.
   Ctrl+D chỉ chép hình dạng hiện tại thành curve tĩnh, không còn bám Guide.
 - Curve thường khác: duplicate như Ctrl+D (curve có history khác thì thành curve tĩnh).
-- Curve có card (mục Card Layers): bản sao cũng có card cùng thông số, mẫu, vật liệu, nằm trong
+- Curve có card bản cũ (node mtHairCard, không tính card GS CurveTools): bản sao cũng có card cùng thông số, mẫu, vật liệu, nằm trong
   group card riêng đặt cạnh group card của curve gốc.
 
 Bản sao nằm đúng chỗ curve gốc, cùng group; dời bằng Grab (kéo chuột giữa) hoặc Move.

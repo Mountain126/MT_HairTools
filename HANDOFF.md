@@ -1,6 +1,6 @@
 # HANDOFF - MT_HairTools
 
-Cập nhật: 2026-12-20 (lần 8: Import, Export vào Mask Tools)
+Cập nhật: 2026-12-26 (Fit To Hair Block, trên nhánh `claude/project-thread-z3hfbg`)
 
 ## Mục tiêu
 
@@ -24,6 +24,7 @@ Nâng cấp phần Guide và Generate của MT_HairTools (Maya 2023, hair card).
 4d. Snap To Guides (người dùng yêu cầu và chốt 2026-12-19): chọn 1 curve mẫu rồi chọn các Guide, mỗi Guide nhận một bản sao (kèm card), độ dài kéo bằng Guide, gốc trùng gốc Guide, bản sao bám luôn Guide đó. Trước khi viết đã tìm trên GitHub, web theo lời người dùng. **Đã viết, thử bằng mayapy với card GS thật và Maya có giao diện, chờ người dùng thử. Chưa commit.**
 4e. Card nhiều lớp theo cụm (người dùng chốt 2026-12-19, bỏ hướng mở rộng Snap). **Đã viết (2026-12-19). Người dùng thử lần 1 với mẫu `extractedGeoMesh_*` (mảnh extract từ card có sẵn, nằm nghiêng, cong): card bung lộn xộn. Lần 2 người dùng lưu `SceneTest/Test.ma` (scene của người dùng, không commit): mẫu thật ra là plane thẳng phẳng, nguyên nhân chính là thông số Card Shape đã lưu (widthRoot 0, widthMid 0, roll -180, lift -1, width 6.4) cộng Layer Gap 1.28. Đã sửa: card theo mẫu giữ bề ngang thật của mẫu, nút Reset Card Shape, card áp da suốt chiều dài, mẫu tự duỗi. Đã chụp viewport trên scene đó: thẻ thành dải bám Curve, xếp lớp gọn. Lần 3 (người dùng gửi ảnh mẫu 2026-12-19): các thẻ song song, gốc thẻ trên lùi một chút so với thẻ Dày, cách nhau khe nhỏ vừa đủ không đâm nhau; đã sửa (mỗi thẻ một tầng, độ cách tự tính, plugin 1.2), thử mayapy không còn cặp thẻ nào cắt nhau. Chờ người dùng thử. Chưa commit.** Chi tiết ở mục "Card nhiều lớp" trong Quyết định đã chốt.
 4f. Sắp lại cửa sổ (người dùng yêu cầu 2026-12-19 khuya): Edit Curves lên mục 2 ngay dưới Proxy Mesh, 2 nút Snap chuyển từ mục 1 vào Edit Curves; bỏ nút Duplicate; Grab có phím tắt mặc định Alt + 5 (RTC `MT_GrabGuide_RTC` trong bộ cài, như Alt + 3, Alt + 4 của Snap); mọi mục thu gọn sẵn trừ mục 1; Card Layers: lớp không có mẫu dùng được thì không có thẻ, không bao giờ dựng plane thay. **Đã viết, thử mayapy (Card) và mở cửa sổ trên Maya có giao diện, chờ người dùng thử. Đã commit, push (kèm thanh cuộn dọc, Export Mask, menu Mask Tools 2026-12-20).**
+4g. Fit To Hair Block (người dùng yêu cầu 2026-12-26): căn chỉnh Curve theo khối tóc mẫu bằng script thuần trong Maya. **Đã viết, thử bằng mayapy 2023, 2024 và mở cửa sổ trên Maya 2023 có giao diện, chờ người dùng thử.** Chi tiết ở mục "Fit To Hair Block" trong Quyết định đã chốt.
 
 ## Quyết định đã chốt
 
@@ -38,7 +39,7 @@ Nâng cấp phần Guide và Generate của MT_HairTools (Maya 2023, hair card).
 
 ### Bố cục cửa sổ (`SourceCode/UI/MT_HairTools.py`, file CRLF)
 
-- Thứ tự mục (2026-12-19 khuya): 1 Proxy Mesh (chỉ Set, Clear), 2 Edit Curves, 3 Flip Curves, 4 Guides & Generation, 5 Groom Modifiers, 6 Card Layers, 7 Display. Mở cửa sổ chỉ mục 1 mở, các mục khác thu gọn.
+- Thứ tự mục (2026-12-19 khuya): 1 Proxy Mesh (chỉ Set, Clear), 2 Edit Curves, 3 Flip Curves, 4 Guides & Generation, 5 Groom Modifiers, 6 Fit To Hair Block (thêm 2026-12-26), 7 Card Layers, 8 Display (các chỗ dưới đây ghi "6. Card Layers", "7. Display" là số cũ). Mở cửa sổ chỉ mục 1 mở, các mục khác thu gọn.
 - Thanh cuộn dọc (người dùng yêu cầu 2026-12-20): mọi mục nằm trong `scrollLayout` `mt_hair_tools_scroll`. `fit_window` đo bằng Qt (điểm ảnh Qt, Maya máy này phóng to 125% nên kích thước `cmds` khác điểm ảnh Qt): chiều cao tối thiểu = chiều cao nội dung lúc mới mở (mục 1 và tiêu đề mọi mục), kéo nhỏ không co dưới mức đó; mở, thu gọn mục (`expandCommand`, `collapseCommand`) thì cửa sổ tự nới ngang cho vừa dòng chữ dài, không cắt nút. Không lấy được Qt thì bỏ qua (còn thanh cuộn ngang). Thử Maya có giao diện: kéo cao 150 vẫn giữ 459, mở hết các mục cuộn được, không nút nào bị cắt.
 - Mục 5 (sau khi bỏ Random Flip UV): Wave & Curl, Clump, Distribute / Relax Curves, Random Transform, Align To Guides (Deform to Guide Shape, Preserve Hair Length, Blend Falloff, Min Lift Angle).
 - Mục 5 đầu tiên là khối Wave & Curl: Wave Amp, Wave Count, Curl Radius, Curl Turns, Random %, Root Fade % (`mt_style_*`, `STYLE_CONTROLS`), ô tick "Giữ độ dài sợi khi có sóng, xoắn"; tiếp theo khối Clump: Clump %, Clump Count (`intSliderGrp` `mt_style_clump_count`, 1..10, gõ tới 50); hướng dẫn nằm trong tooltip. Mọi ô số bắt đầu từ 0 (Wave Count, Curl Turns tối thiểu 0). Chọn Curve Generate thì các ô đọc thông số của Curve chọn đầu tiên (`refresh_style_controls`, scriptJob SelectionChanged, Undo, Redo).
@@ -143,6 +144,18 @@ Nâng cấp phần Guide và Generate của MT_HairTools (Maya 2023, hair card).
 - Mỗi lần gắn chia curve theo Guide chính, mỗi nhóm một node `guideBind#`: kéo một Guide chỉ tính lại node có nối Guide đó.
 - Chọn mesh card thì lấy curve cùng group với mesh, không có thì curve trong history của mesh. `bind()` nhận cả transform lẫn shape.
 - Đã đo (người dùng hỏi): gắn curve GS theo curve Generate thay vì Guide (17 Guide, 1000 curve Generate, 500 curve GS 10 CV): kéo 1 Guide 0.34 giây mỗi bước (theo Guide: 0.056), 324 node (theo Guide: 17), dáng gần như nhau; Generate lại hay Discard thì mất nguồn; curve GS ít CV không mang được sóng. Đã khuyên gắn thẳng vào Guide, chưa có code gắn theo curve Generate. Đã đề xuất (chưa trả lời): cho Wave & Curl, Clump tác động thẳng lên curve GS đã gắn.
+
+### Fit To Hair Block (mục 6; `hair_fit_core.py` tính toán, `hair_fit.py` scene, `hair_fit_ui.py` giao diện)
+
+- Nguyên tắc người dùng chốt: hướng Curve lấy từ lọn ngay phía trên gốc của nó, bám đúng lọn đó tới ngọn (không ghép lọn trên toàn đầu); Curve lớp trong (gốc xa đường rẽ, bị tóc phủ) không kéo ra mặt ngoài mà rời da đầu từ từ.
+- Không cần numpy, scipy: chỉ Python thuần và `maya.api.OpenMaya` (`MMeshIntersector`, `anyIntersection`). Viết lại từ skill `maya-hair-curves`, số đo trên cùng bộ 139 Curve ngang bản numpy (lệch hướng rời gốc 37.5 độ còn 13.7, bản numpy 13.1).
+- Các bước: gom đỉnh khối tóc vào ô 0.2 cm, bắn tia giữ mặt ngoài, tính hướng lọn từ biến thiên pháp tuyến (`Surface`); lần đường theo lọn cho từng gốc (`flow_paths`); đo quãng tóc phủ (`cover`); hạ lớp trong (`lower`); khớp CV và đẩy khỏi đầu (`fit`).
+- Toạ độ quy về đầu chuẩn (`Frame`): bề ngang sọ là bề hẹp nhất của lát cắt, nên không phụ thuộc cỡ đầu, hướng mặt, Y-up hay Z-up, đơn vị scene.
+- Lựa chọn lưu bằng attr trên node: `isHairFitBlock`, `isHairFitHead` (trống thì dùng Proxy), `isHairFitPart`, `isHairFitCurves` (trống thì mọi Curve Generate), `isHairFitKeep`. `hairFitShape` lưu `controlPoints` sau lần căn chỉnh để lần sau nhận ra Curve đã sửa tay và hỏi giữ hay làm lại.
+- Ghi vào `controlPoints` bằng phần chênh nên Curve vẫn bám Guide. Một bước Undo `MT_FitToBlock`. Esc trong lúc tính thì scene chưa đổi.
+- Kết quả tính được giữ trong bộ nhớ: đổi Layer Border, Layer Blend rồi bấm lại chỉ vài giây. Mở lại cửa sổ hoặc mở scene khác thì tính lại từ đầu.
+- Khoá thiết lập: `fitBorder` 6.9, `fitBlend` 4.2, `fitCVs` 12.
+- `MFnMeshData` phải được giữ tham chiếu cùng `MFnMesh`, nếu không Maya văng.
 
 ### Card nhiều lớp theo cụm (mục 4e, mục "6. Card Layers" của cửa sổ chính)
 
@@ -275,8 +288,11 @@ Người dùng chốt: 4 lớp Dày, Vừa, Thưa, Mỏng; mỗi Curve là tâm 
 - Bỏ tick "Áp màu..." trả cả curve người dùng tự đặt màu về mặc định; bật thì áp cả curve không phải tóc.
 - Undo/redo nhiều lần rebuild liên tiếp chỉ nhớ hilite của lần gần nhất. Chấm là locator: tắt Show > Locators hoặc Isolate Select thì không hiện.
 - Bản Maya cũ không có `lineWidth`, `hiddenInOutliner`, `MPlug.isDestination`: code có kiểm tra hoặc dự phòng. Plugin cần `MPxDrawOverride` (Maya 2016+). Chưa chạy thử bằng Python 2.7.
+- Fit To Hair Block: các ngưỡng rút từ một kiểu tóc (ngang vai, uốn sóng, rẽ lệch). Chưa thử tóc rất dài, búi, tết, dựng đứng, tóc không có đường rẽ. Khối tóc ít mặt thì Curve ngắn và kém chính xác hơn. Curve nào không tìm được đường thì giữ nguyên, chọn lại bằng menu SELECT. Chưa chạy bằng Python 2.7 và Maya 2025 trở lên (mới kiểm tra cú pháp Python 2.7).
 
 ## Bước tiếp theo
+
+0c. **Người dùng thử mục "6. Fit To Hair Block"** trên nhánh `claude/project-thread-z3hfbg`, chỉnh Layer Border theo phản hồi, thử thêm vài kiểu tóc, rồi gộp vào `dev_guide`.
 
 0a. **Người dùng thử bố cục mới** (4f): kéo lại `install_MT_HairTools.py` vào viewport để có phím Alt + 5 (tool đã nằm đúng chỗ nên bộ cài không chép lại), mở lại cửa sổ.
 0. **Người dùng thử mục "6. Card Layers" bằng chuột thật** (khởi động lại Maya để nạp plugin 1.2): Set mẫu từng lớp, chọn Curve Generate, bấm CREATE LAYERED CARDS, kéo Guide. Cụm tạo từ lần trước vẫn giữ thông số cũ (roll, width x...): xoá rồi tạo lại. Hỏi: khe giữa các thẻ đã vừa chưa; 2 thẻ Thưa trùng dáng khi lớp Thưa chỉ có 1 mẫu có ổn không.
@@ -290,6 +306,7 @@ Người dùng chốt: 4 lớp Dày, Vừa, Thưa, Mỏng; mỗi Curve là tâm 
 - `main`: `43ca675` (launcher + bộ cài), đã push.
 - `dev_guide` (nối `origin/dev_guide`): `ace1626` Create Guide; `59e8d34` hiển thị Guide, Guide Mode, rebuild, Grab; `eb7935e` Generate theo Mask, Apply, khoá curve thường. Đã push. Phiên 2026-12-18/19 (Generate bám Guide, Rebind, Duplicate, ô CVs, Display, Wave & Curl, Clump, Align To Guides) đã commit `dd33256` và push lên `dev_guide` ngày 2026-12-19.
 - 2026-12-20: commit sắp lại cửa sổ, Alt + 5 cho Grab, Card Layers không dựng plane, thanh cuộn dọc, Export Mask, Import/Export vào Mask Tools; đã push `dev_guide`.
+- 2026-12-26: `dev_guide` trên máy và GitHub trùng nhau ở `c0cbb20` (mốc trước khi thêm Fit To Hair Block).
 - `backup_before_restart_20261217_220151/` và `SceneTest/` là untracked, không commit.
 
 ## Quy ước cần nhớ

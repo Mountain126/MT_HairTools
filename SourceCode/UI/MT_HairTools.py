@@ -10,12 +10,15 @@ if _PROJECT_ROOT not in sys.path:
 
 from SourceCode.Logic import hair_tools_logic as logic
 from SourceCode.UI import hair_card_ui
+from SourceCode.UI import hair_fit_ui
 if sys.version_info[0] < 3:
     reload(logic)
     reload(hair_card_ui)
+    reload(hair_fit_ui)
 else:
     __import__('importlib').reload(logic)
     __import__('importlib').reload(hair_card_ui)
+    __import__('importlib').reload(hair_fit_ui)
 
 
 
@@ -629,15 +632,20 @@ def show_ui():
     cmds.setParent('..')
     
     # ----------------------------------------
-    # 6. Nhóm Card Layers: card nhiều lớp bám Curve, mỗi thẻ đúng như mesh mẫu của lớp
+    # 6. Nhóm Fit To Hair Block: căn chỉnh Curve theo khối tóc mẫu
     # ----------------------------------------
-    hair_card_ui.build(column_main, label=" 6. Card Layers ")
+    hair_fit_ui.build(column_main, label=" 6. Fit To Hair Block ")
 
     # ----------------------------------------
-    # 7. Nhóm Display: màu, độ dày, chấm CV của Guide và Curve thường
+    # 7. Nhóm Card Layers: card nhiều lớp bám Curve, mỗi thẻ đúng như mesh mẫu của lớp
+    # ----------------------------------------
+    hair_card_ui.build(column_main, label=" 7. Card Layers ")
+
+    # ----------------------------------------
+    # 8. Nhóm Display: màu, độ dày, chấm CV của Guide và Curve thường
     # Chỉ cần chỉnh một lần nên đặt cuối cửa sổ, thu gọn sẵn, sau này thêm thiết lập hiển thị khác vào đây
     # ----------------------------------------
-    display_frame = cmds.frameLayout(label=" 7. Display ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
+    display_frame = cmds.frameLayout(label=" 8. Display ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=display_frame, rowSpacing=6)
 
     # Hiển thị Guide (lưu bằng optionVar, giữ qua các lần mở Maya)
@@ -705,10 +713,12 @@ def show_ui():
     for event in ("Undo", "Redo"):
         cmds.scriptJob(event=(event, lambda: cmds.evalDeferred(refresh_guide_cvs_slider)), parent=window)
         cmds.scriptJob(event=(event, lambda: cmds.evalDeferred(refresh_style_controls)), parent=window)
+        cmds.scriptJob(event=(event, lambda: cmds.evalDeferred(hair_fit_ui.refresh)), parent=window)
 
-    # Mở scene khác thì ô tên mẫu của Card Layers đọc lại mẫu lưu trong scene
+    # Mở scene khác thì ô tên mẫu của Card Layers, các ô của Fit To Hair Block đọc lại theo scene
     for event in ("SceneOpened", "NewSceneOpened"):
         cmds.scriptJob(event=(event, hair_card_ui.refresh_template), parent=window)
+        cmds.scriptJob(event=(event, hair_fit_ui.scene_changed), parent=window)
 
     # Mở, thu gọn mục nào thì cửa sổ đo lại bề ngang
     for frame in cmds.lsUI(type='frameLayout', long=True) or []:

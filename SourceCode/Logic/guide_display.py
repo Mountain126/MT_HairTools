@@ -63,6 +63,10 @@ DEFAULTS = {
     'styleKeepLength': 1,     # Co trục để sợi giữ độ dài thật khi có sóng, xoắn (có lưu)
     'styleClump': 0.0,        # Mức chụm thành lọn (phần trăm), 0 là tắt
     'styleClumpCount': 1,     # Số lọn mỗi Guide
+    # Fit To Hair Block (hair_fit.py), cm theo đầu cỡ người thật
+    'fitBorder': 6.9,       # Quãng tóc phủ tới gốc: dưới mức này là lớp ngoài, trên là lớp trong
+    'fitBlend': 4.2,        # Bề rộng vùng chuyển tiếp giữa hai lớp
+    'fitCVs': 12,           # Curve ít CV hơn mức này được tăng lên trước khi căn chỉnh
     # Hiển thị Curve thường (không phải Guide)
     'curveStyle': 1,        # Áp màu và độ dày cho mọi Curve thường trong scene
     'curveColor': (0.25, 0.6, 1.0),  # Màu đường Curve thường

@@ -2,7 +2,7 @@
 """Hair card bám theo curve, bản cũ của mục Card Layers (node mtHairCard).
 
 Từ 2026-12-26 mục Card Layers dùng card GS CurveTools (gs_card_layers.py). File này còn để mở,
-nhân bản và bake card đã tạo trong scene cũ, và cho gs_card_layers dùng chung phần chia group bake.
+nhân bản card đã tạo trong scene cũ.
 
 Mỗi Curve (Curve Generate hoặc Curve vẽ tay, không tính Guide) có một card. Card là mesh do
 node mtHairCard (plugin SourceCode/Plugins/MT_HairCard.py) dựng từ curve, nên kéo CV hay
@@ -18,7 +18,6 @@ chỉnh Guide làm Curve Generate đổi dáng thì card chạy theo ngay.
   lưu làm giá trị cho card tạo sau.
 - Mesh thẻ mẫu: node network MT_HairCardSettings giữ mesh mẫu mặc định (attr message). Card
   dùng mẫu thì node uốn mesh mẫu theo curve, giữ topology, UV và vật liệu của mẫu.
-- Bake: biến card thành mesh thường, không còn phụ thuộc plugin.
 - Card nhiều lớp (Create Layered Cards, mục Hair Cards trên cửa sổ chính): mỗi Curve là tâm
   một cụm gồm 1 thẻ Base, 1 Structural, 2 Breakup, 1 Flyaway (chỉ các lớp đã gán mesh mẫu), cùng bám Curve
   đó, nằm chung group hairCard# với Curve. Mỗi thẻ đúng như mesh mẫu của lớp (bề ngang thật,
@@ -439,7 +438,7 @@ def has_layer_attrs():
 
 
 # ---------------------------------------------------------------------------
-# Tạo, xoá, bake
+# Tạo, xoá
 # ---------------------------------------------------------------------------
 
 def _set_reference(mesh, state):
@@ -1186,97 +1185,6 @@ def delete_cards():
     finally:
         cmds.undoInfo(closeChunk=True)
     return len(nodes)
-
-
-# Group chứa mesh đã bake, chia theo mesh mẫu sinh ra chúng
-BAKE_ROOT = 'HairCards_Baked_GRP'
-BAKE_PLANE = 'Plane'
-
-
-def _bake_label(layer, template, layer_lists):
-    """Tên group bake (chưa có hậu tố _GRP) của một card.
-    Card nhiều lớp: tên lớp (Base, Structural, Breakup, Flyaway); lớp có nhiều mẫu thì thêm số
-    thứ tự của mẫu trong lớp (Structural_1, Structural_2) để vẫn tách theo mesh mẫu.
-    Card một thẻ: tên ngắn của mẫu, không có mẫu thì Plane.
-    layer_lists: [layer_templates(i) cho từng lớp]."""
-    if layer is not None and 0 <= layer < len(LAYERS):
-        label = LAYERS[layer][2]
-        templates = layer_lists[layer]
-        if len(templates) > 1 and template in templates:
-            label += '_{}'.format(templates.index(template) + 1)
-        return label
-    return template.split('|')[-1].split(':')[-1] if template else BAKE_PLANE
-
-
-def _bake_group(label):
-    """Group label_GRP dưới BAKE_ROOT (ở gốc scene), tạo nếu chưa có."""
-    roots = [r for r in (cmds.ls(BAKE_ROOT, long=True, type='transform') or []) if r.count('|') == 1]
-    root = roots[0] if roots else _long(cmds.group(empty=True, world=True, name=BAKE_ROOT))
-    name = label + '_GRP'
-    for child in cmds.listRelatives(root, children=True, fullPath=True, type='transform') or []:
-        if child.split('|')[-1] == name:
-            return child
-    return _long(cmds.group(empty=True, parent=root, name=name))
-
-
-def bake_cards():
-    """Biến card của Curve hoặc card đang chọn (không chọn gì: mọi card) thành mesh thường,
-    xoá node. Mesh đã bake được chia vào group theo lớp và mesh mẫu sinh ra nó
-    (HairCards_Baked_GRP > Base_GRP, Structural_GRP..., xem _bake_label), group card chỉ còn
-    Curve thì Curve về chỗ group đang nằm và group bị xoá. Một bước undo.
-    Trả về {tên group: [mesh đã bake]}."""
-    nodes, _ = _targets()
-    layer_lists = [layer_templates(i) for i in range(len(LAYERS))]
-    result = {}
-    groups = []
-    cmds.undoInfo(openChunk=True, chunkName='MT_BakeCards')
-    try:
-        for node in nodes:
-            mesh = card_mesh(node)
-            if not mesh:
-                continue
-            # Lấy group và mẫu trước: xoá history làm node card mất theo
-            group = card_group_of(node)
-            if group and group not in groups:
-                groups.append(group)
-            template = _node_template(node)
-            info = card_layer(mesh)
-            label = _bake_label(info[0] if info else None, template, layer_lists)
-            cmds.delete(mesh, constructionHistory=True)
-            _lock_transform(mesh, False)
-            _set_reference(mesh, False)
-            for attr in (CARD_ATTR, LAYER_ATTR, SLOT_ATTR, SEED_ATTR):
-                if cmds.attributeQuery(attr, node=mesh, exists=True):
-                    cmds.deleteAttr(mesh + '.' + attr)
-            if cmds.objExists(node):
-                cmds.delete(node)
-            # Mesh card dựng theo toạ độ thế giới, transform đơn vị: group bake cũng đơn vị
-            # nên đặt relative không làm dời mesh; bật lại kế thừa để dời group thì mesh theo
-            target = _bake_group(label)
-            moved = cmds.parent(mesh, target, relative=True)
-            moved = _long(moved[0]) if moved else mesh
-            cmds.setAttr(moved + '.inheritsTransform', 1)
-            result.setdefault(label + '_GRP', []).append(moved)
-        # Group card không còn card nào: đưa Curve ra rồi xoá group
-        for group in groups:
-            if not cmds.objExists(group) or _group_cards(group):
-                continue
-            outer = _parent(group)
-            for child in cmds.listRelatives(group, children=True, fullPath=True) or []:
-                if outer:
-                    cmds.parent(child, outer)
-                else:
-                    cmds.parent(child, world=True)
-            if not cmds.listRelatives(group, children=True):
-                cmds.delete(group)
-            elif cmds.attributeQuery(GROUP_ATTR, node=group, exists=True):
-                cmds.deleteAttr(group + '.' + GROUP_ATTR)
-        if result:
-            cmds.select(sorted(set(_parent(m) for items in result.values() for m in items)),
-                        replace=True)
-    finally:
-        cmds.undoInfo(closeChunk=True)
-    return result
 
 
 def clean_orphans():

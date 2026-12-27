@@ -98,7 +98,7 @@ def refresh_guide_cvs_slider(*args):
         # Không chọn curve: slider hiện số CV của Guide cắm mới và Curve Generate
         cmds.intSliderGrp('mt_guide_cvs', edit=True, value=logic.get_guide_display_setting('guideCVs'))
 
-# Ô sóng, xoắn, clump của Curve Generate: (khoá thiết lập, tên ô, kiểu ô)
+# Ô sóng, xoắn, clump: (khoá thiết lập, tên ô, kiểu ô)
 STYLE_CONTROLS = (('styleWaveAmp', 'mt_style_wave_amp', 'float'),
                   ('styleWaveCount', 'mt_style_wave_count', 'float'),
                   ('styleCurlRadius', 'mt_style_curl_radius', 'float'),
@@ -110,8 +110,8 @@ STYLE_CONTROLS = (('styleWaveAmp', 'mt_style_wave_amp', 'float'),
                   ('styleClumpCount', 'mt_style_clump_count', 'int'))
 
 def refresh_style_controls(*args):
-    """Ô sóng, xoắn, clump hiện thông số của Curve Generate chọn đầu tiên (chọn group thì
-    thông số chung của group), không chọn thì thông số chung của lần Generate mới nhất."""
+    """Ô sóng, xoắn, clump hiện thông số của Curve chọn đầu tiên, loại nào cũng được (chọn group
+    Curve Generate thì thông số chung), không chọn thì thông số của lần Generate mới nhất."""
     if not cmds.floatSliderGrp('mt_style_wave_amp', exists=True):
         return
     try:
@@ -581,14 +581,14 @@ def show_ui():
     # ----------------------------------------
     modifiers_frame = cmds.frameLayout(label=" 5. Groom Modifiers ", collapsable=True, collapse=True, parent=column_main, bgc=color01(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=modifiers_frame, rowSpacing=6)
-    cmds.text(label="Wave & Curl: lượn sóng, xoắn lò xo cho Curve Generate\nCurve vẫn bám Guide, kéo Guide thì sóng chạy theo", align="left", font="boldLabelFont")
-    style_note = "\nĐang chọn Curve Generate: chỉ đổi các Curve đang chọn (chọn group thì đổi cả group)\nKhông chọn: đổi mọi Curve Generate trong scene\nCurve mới Generate luôn thẳng (các ô về 0), cần thì kéo ô sau\nBật sóng, xoắn thì số CV mỗi Curve tự tăng cho đủ mịn khi thả chuột (không tự giảm lại)"
+    cmds.text(label="Wave & Curl: lượn sóng, xoắn lò xo cho Curve đang chọn\n(Guide, Curve thường, Curve Generate, Curve của GS)", align="left", font="boldLabelFont")
+    style_note = "\nĐổi mọi Curve đang chọn: Guide, Curve thường, Curve Generate, Curve hoặc card của GS CurveTools\nCard của mục Card Layers thì đổi Curve gốc, mọi lớp card chạy theo\nKhông chọn: đổi mọi Curve Generate trong scene\nCurve mới Generate luôn thẳng (các ô về 0), cần thì kéo ô sau\nKéo ô về 0 thì Curve về lại dáng cũ\nBật sóng, xoắn thì số CV mỗi Curve tự tăng cho đủ mịn khi thả chuột (không tự giảm lại)"
     style_slider('mt_style_wave_amp', 'styleWaveAmp', 'Wave Amp       ', 0.0, 2.0, 1000.0, 2,
                  "Biên độ lượn sóng (đơn vị scene), 0 là tắt\nSóng lượn sang ngang, song song bề mặt Proxy" + style_note)
     style_slider('mt_style_wave_count', 'styleWaveCount', 'Wave Count     ', 0.0, 10.0, 100.0, 1,
                  "Số sóng trên cả sợi, từ gốc tới ngọn\nCần cả Wave Amp và Wave Count lớn hơn 0 mới có sóng" + style_note)
     style_slider('mt_style_curl_radius', 'styleCurlRadius', 'Curl Radius    ', 0.0, 2.0, 1000.0, 2,
-                 "Bán kính xoắn lò xo quanh đường flow của Guide (đơn vị scene), 0 là tắt\nDùng chung được với sóng" + style_note)
+                 "Bán kính xoắn lò xo quanh đường flow của Curve (đơn vị scene), 0 là tắt\nDùng chung được với sóng" + style_note)
     style_slider('mt_style_curl_turns', 'styleCurlTurns', 'Curl Turns     ', 0.0, 15.0, 100.0, 1,
                  "Số vòng xoắn trên cả sợi, từ gốc tới ngọn\nCần cả Curl Radius và Curl Turns lớn hơn 0 mới có xoắn" + style_note)
     style_slider('mt_style_random', 'styleRandom', 'Random %       ', 0.0, 100.0, 100.0, 0,
@@ -596,26 +596,26 @@ def show_ui():
     style_slider('mt_style_root_fade', 'styleRootFade', 'Root Fade %    ', 0.0, 50.0, 100.0, 0,
                  "Đoạn gốc (phần trăm độ dài sợi) sóng tăng dần từ 0, để chân tóc không bị lệch khỏi gốc" + style_note)
     cmds.checkBox('mt_style_keep_length', label="Giữ độ dài sợi khi có sóng, xoắn", value=bool(logic.get_guide_display_setting('styleKeepLength')),
-                  annotation="Bật: sợi co lại theo trục Guide để giữ độ dài thật (xoăn nhiều thì ngắn lại, giống tóc thật)\nTắt: trục dài bằng Guide, sợi thật dài hơn" + style_note,
+                  annotation="Bật: sợi co lại theo trục để giữ độ dài thật (xoăn nhiều thì ngắn lại, giống tóc thật)\nTắt: trục giữ nguyên độ dài, sợi thật dài hơn" + style_note,
                   changeCommand=lambda v: logic.curve_style_change('styleKeepLength', int(bool(v))))
 
     cmds.separator(h=2, style='in')
-    cmds.text(label="Clump: chụm Curve Generate thành lọn theo Guide\nMỗi Curve chụm vào Guide ảnh hưởng nó nhiều nhất", align="left", font="boldLabelFont")
+    cmds.text(label="Clump: chụm Curve đang chọn thành lọn theo Guide gần nhất\n(không có Guide thì chụm vào Curve ở giữa)", align="left", font="boldLabelFont")
     style_slider('mt_style_clump', 'styleClump', 'Clump %        ', 0.0, 100.0, 100.0, 0,
-                 "Mức chụm: 0 là tắt, 100 là ngọn các Curve chụm sát vào đường tâm lọn\nGốc đứng yên, càng gần ngọn càng sát\nChụm trước rồi mới cộng sóng, xoắn" + style_note)
+                 "Mức chụm: 0 là tắt, 100 là ngọn các Curve chụm sát vào đường tâm lọn\nGốc đứng yên, càng gần ngọn càng sát\nChụm trước rồi mới cộng sóng, xoắn\nCurve đã có lọn thì kéo lại vẫn ở lọn cũ, muốn chia lọn lại thì đổi Clump Count" + style_note)
     style_int_slider('mt_style_clump_count', 'styleClumpCount', 'Clump Count    ', 1, 10, 50,
-                     "Số lọn của mỗi nhóm Curve (các Curve cùng Guide chính)\n1: cả nhóm chụm vào Guide\n2, 3...: nhóm chia thành từng ấy lọn đều nhau, mỗi lọn chụm vào một Curve ở giữa lọn" + style_note)
+                     "Số lọn của mỗi nhóm Curve (các Curve cùng Guide gần nhất)\n1: cả nhóm chụm vào Guide (không có Guide thì vào Curve ở giữa nhóm)\n2, 3...: nhóm chia thành từng ấy lọn đều nhau, mỗi lọn chụm vào một Curve ở giữa lọn\nĐang chọn Guide: các Guide chụm với nhau" + style_note)
 
     cmds.separator(h=2, style='in')
     cmds.text(label="Có thể chọn các đường Curve để phân bố lại cho đồng đều\n(LƯU Ý: Nên chọn từng vùng nhỏ để tốc độ xử lý được trơn tru!!!)", align="left", font="boldLabelFont")
-    cmds.button(label="Distribute / Relax Curves", h=btn_H, annotation="Phân bố lại khoảng cách\ncác đường curve đồng đều", command=lambda _: distribute_curves(iterations=15))
+    cmds.button(label="Distribute / Relax Curves", h=btn_H, annotation="Phân bố lại khoảng cách các đường Curve cho đồng đều\nNhận Guide, Curve thường, Curve Generate, Curve hoặc card của GS CurveTools", command=lambda _: distribute_curves(iterations=15))
     
     cmds.separator(h=2, style='in')
     
     # Khối Randomize - Bọc trong rowLayout tự co giãn
     cmds.text(label="Nếu muốn các đường Curve xoay và xê dịch 1 chút cho ngẫu nhiên\nHãy sử dụng Random Transform", align="left", font="boldLabelFont")
     cmds.rowLayout(numberOfColumns=2, adjustableColumn=2)
-    cmds.button(label="Random Transform\n(Rot and Move)", w=130, h=52,annotation="Ngẫu nhiên xoay và dịch chuyển\ncác đường Curve 1 khoảng nhỏ", command=lambda _: randomize_curves(cmds.floatSliderGrp('mt_hair_rand_rot', q=True, v=True), cmds.floatSliderGrp('mt_hair_rand_move', q=True, v=True)))
+    cmds.button(label="Random Transform\n(Rot and Move)", w=130, h=52,annotation="Ngẫu nhiên xoay và dịch chuyển các đường Curve 1 khoảng nhỏ\nNhận Guide, Curve thường, Curve Generate, Curve hoặc card của GS CurveTools", command=lambda _: randomize_curves(cmds.floatSliderGrp('mt_hair_rand_rot', q=True, v=True), cmds.floatSliderGrp('mt_hair_rand_move', q=True, v=True)))
     
     cmds.columnLayout(adjustableColumn=True, rowSpacing=2)
     cmds.floatSliderGrp('mt_hair_rand_rot', label='Rotation ', field=True, minValue=0.0, maxValue=2.0, value=0.3, step=0.1, columnWidth3=(80, 45, 70))
@@ -628,7 +628,7 @@ def show_ui():
     cmds.checkBox('mt_hair_match', label="Deform to Guide Shape",annotation="Bật: uốn hướng chính (trục) của Curve theo dáng Guide, giữ nguyên sóng, xoắn của Curve\nTắt: chỉ xoay cả Curve quanh gốc cho cùng hướng Guide, giữ nguyên dáng", value=True)
     cmds.checkBox('mt_hair_pres_len', label="Preserve Hair Length",annotation="Tuỳ chọn giữ cố định chiều dài của đường Curve", value=False)
     cmds.rowLayout(numberOfColumns=2, adjustableColumn=2)
-    cmds.button(label="Align To Guides", w=130, h=52,annotation="Định hướng lại các Curve đang chọn theo các Guide gần nhất\nChỉ đổi hướng chính của Curve, sóng và xoắn lò xo được giữ\nCurve Generate bị bỏ qua vì đã bám Guide sẵn\nCả lần bấm là một bước undo", command=lambda _: align_and_deform_curves(cmds.checkBox('mt_hair_match', q=True, v=True), cmds.checkBox('mt_hair_pres_len', q=True, v=True), cmds.floatSliderGrp('mt_hair_blend', q=True, v=True), cmds.floatSliderGrp('mt_hair_lift', q=True, v=True)))
+    cmds.button(label="Align To Guides", w=130, h=52,annotation="Định hướng lại các Curve đang chọn theo các Guide gần nhất\nChỉ đổi hướng chính của Curve, sóng và xoắn lò xo được giữ\nNhận Curve thường, Curve Generate, Curve hoặc card của GS CurveTools\nĐang chọn Guide thì Guide đó căn theo các Guide không chọn\nCả lần bấm là một bước undo", command=lambda _: align_and_deform_curves(cmds.checkBox('mt_hair_match', q=True, v=True), cmds.checkBox('mt_hair_pres_len', q=True, v=True), cmds.floatSliderGrp('mt_hair_blend', q=True, v=True), cmds.floatSliderGrp('mt_hair_lift', q=True, v=True)))
     cmds.columnLayout(adjustableColumn=True, rowSpacing=2)
     cmds.floatSliderGrp('mt_hair_blend', label='Blend Falloff  ', field=True, minValue=1.0, maxValue=5.0, value=2.0, columnWidth3=(80, 45, 70))
     cmds.floatSliderGrp('mt_hair_lift', label='Min Lift Angle', field=True, minValue=0.0, maxValue=90.0, value=15.0, columnWidth3=(80, 45, 70))
@@ -711,7 +711,7 @@ def show_ui():
 
     # Chọn curve (hoặc undo/redo) thì slider CVs hiện số CV của curve đó
     cmds.scriptJob(event=("SelectionChanged", refresh_guide_cvs_slider), parent=window)
-    # Chọn Curve Generate thì ô sóng, xoắn hiện thông số của Curve đó
+    # Chọn Curve thì ô sóng, xoắn hiện thông số của Curve đó
     cmds.scriptJob(event=("SelectionChanged", refresh_style_controls), parent=window)
     # Undo/redo: chờ guide_display bật lại chế độ Control Vertex xong rồi mới đọc số CV
     for event in ("Undo", "Redo"):

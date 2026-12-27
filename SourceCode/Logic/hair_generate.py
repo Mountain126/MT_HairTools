@@ -966,20 +966,22 @@ def _curve_shapes_by_index(node):
     return result
 
 
-def ensure_style_samples(node, indices=None):
+def ensure_style_samples(node, indices=None, extra=None):
     """Tăng số điểm các Curve của node lên đủ thể hiện sóng, xoắn của từng Curve (không giảm).
 
-    indices: chỉ xét các Curve này, None là mọi Curve của node. Ghi curveSamples từng Curve
+    indices: chỉ xét các Curve này, None là mọi Curve của node. extra: {chỉ số Curve: số điểm
+    tối thiểu} khi Curve bám Guide có sóng (curve_groom.py). Ghi curveSamples từng Curve
     và đặt lại tweak theo số CV mới như ô CVs, nên phần chỉnh tay vẫn giữ. Trả về số Curve
     đã tăng số CV.
     """
+    from SourceCode.Logic import gs_card_layers
     from SourceCode.Logic import guide_tool
     if not cmds.attributeQuery(guide_tool.FOLLOW_SAMPLES_ATTR, node=node, exists=True):
         return 0
     base = node_style(node)
     styles = curve_styles_array(node)
     shared_needed = style_samples(base)
-    if not shared_needed and not any(v >= 0.0 for v in styles):
+    if not shared_needed and not extra and not any(v >= 0.0 for v in styles):
         return 0
     default = max(2, cmds.getAttr(node + '.sampleCount'))
     samples = list(cmds.getAttr(node + '.' + guide_tool.FOLLOW_SAMPLES_ATTR) or [])
@@ -997,6 +999,8 @@ def ensure_style_samples(node, indices=None):
             needed = style_samples(curve_style(node, index, base, styles))
         else:
             needed = shared_needed
+        if extra:
+            needed = max(needed, extra.get(index, 0))
         if not needed:
             continue
         current = samples[index] if index < len(samples) and samples[index] > 0 else default
@@ -1011,6 +1015,8 @@ def ensure_style_samples(node, indices=None):
     total = 0
     for needed, items in sorted(groups.items()):
         guide_tool._rebuild_follow(items, needed + 2)
+        for item in items:
+            gs_card_layers.spread_offsets(item['shape'])
         total += len(items)
     return total
 
@@ -1030,35 +1036,13 @@ def _follow_link(shape):
     return None
 
 
-def selected_follow_curves():
-    """{node mtHairFollow: tập chỉ số Curve} của các Curve Generate đang chọn.
+def style_targets(selected):
+    """Nơi ô sóng, xoắn tác động trên Curve Generate: danh sách (node mtHairFollow, chỉ số Curve
+    hoặc None).
 
-    Nhận transform, shape, CV, group chứa Curve và đối tượng đang hilite. Vùng chọn không có
-    Curve Generate nào thì trả về dict rỗng.
+    selected: {node: tập chỉ số Curve} đang chọn (curve_groom.targets()), chọn đủ mọi Curve của một
+    node thì tính là cả node (None). Rỗng: mọi node trong scene, cả node.
     """
-    items = set(cmds.ls(selection=True, long=True, objectsOnly=True) or [])
-    items.update(cmds.ls(hilite=True, long=True) or [])
-    if not items:
-        return {}
-    items = list(items)
-    shapes = set(cmds.ls(items, type='nurbsCurve', long=True) or [])
-    shapes.update(cmds.listRelatives(items, allDescendents=True, type='nurbsCurve',
-                                     fullPath=True) or [])
-    result = {}
-    for shape in shapes:
-        link = _follow_link(shape)
-        if link:
-            result.setdefault(link[0], set()).add(link[1])
-    return result
-
-
-def style_targets():
-    """Nơi ô sóng, xoắn tác động: danh sách (node mtHairFollow, chỉ số Curve hoặc None).
-
-    Đang chọn Curve Generate: chỉ các Curve đó (chọn đủ mọi Curve của một node thì tính
-    là cả node, None). Không chọn Curve Generate nào: mọi node trong scene, cả node.
-    """
-    selected = selected_follow_curves()
     if not selected:
         return [(node, None) for node in cmds.ls(type=FOLLOW_NODE) or []]
     targets = []
@@ -1070,30 +1054,6 @@ def style_targets():
             indices = None
         targets.append((node, indices))
     return targets
-
-
-def first_selected_follow_curve(limit=20):
-    """(node mtHairFollow, chỉ số Curve) của Curve Generate chọn đầu tiên, không có thì None.
-    Chọn group thì chỉ số là None (thông số chung của node). Chỉ xét vài đối tượng đầu
-    cho nhanh."""
-    items = cmds.ls(selection=True, long=True, objectsOnly=True) or []
-    for item in items[:limit]:
-        group = False
-        if cmds.objectType(item, isType='nurbsCurve'):
-            shapes = [item]
-        else:
-            shapes = cmds.listRelatives(item, shapes=True, type='nurbsCurve',
-                                        fullPath=True) or []
-            if not shapes:
-                # Chọn group: lấy curve đầu tiên bên trong
-                group = True
-                shapes = (cmds.listRelatives(item, allDescendents=True, type='nurbsCurve',
-                                             fullPath=True) or [])[:1]
-        for shape in shapes:
-            link = _follow_link(shape)
-            if link:
-                return (link[0], None) if group else link
-    return None
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 """Card nhiều lớp dùng card của GS CurveTools v2 (mục Card Layers của cửa sổ MT_HairTools).
 
 Mỗi lớp (Base, Structural, Breakup, Flyaway) lấy mẫu là card GS có sẵn trong scene. Với mỗi
-Curve đang chọn, card mẫu của từng lớp được nhân bản thành card GS mới:
+Curve hoặc Guide đang chọn, card mẫu của từng lớp được nhân bản thành card GS mới:
 
     GS_CardLayers_GRP > gsCluster# > gsCard# > pathCurve#, geoCard#
 
@@ -13,6 +13,7 @@ Curve đang chọn, card mẫu của từng lớp được nhân bản thành ca
 - Hướng mặt: ghi vào Orientation, Twist của GS sao cho mặt card quay ra ngoài Proxy.
 - Xếp tầng: dời các CV của pathCurve (trừ CV gốc) theo pháp tuyến của card Base, mỗi tầng một khe
   nhỏ. Gốc không bị dời nên các card luôn mọc từ cùng một chỗ.
+- GS layer: mỗi card mẫu một layer riêng, mọi thẻ nhân từ mẫu đó nằm chung layer (plan_layers).
 - Mẫu của từng lớp lưu trong scene (node network MT_GSCardSettings). Lớp chưa bấm Set thì tự tìm
   card mẫu theo tên group.
 
@@ -21,6 +22,8 @@ script thử Tools/GSCardLayersTest dùng chung cấu tạo này nên mọi nút
 """
 from __future__ import division
 
+import io
+import json
 import math
 import random
 import time
@@ -29,7 +32,6 @@ import zlib
 import maya.api.OpenMaya as om2
 import maya.cmds as cmds
 
-from SourceCode.Logic import guide_display
 from SourceCode.Logic import hair_card
 
 
@@ -38,10 +40,15 @@ ROOT_GROUP = 'GS_CardLayers_GRP'
 CLUSTER_ATTR = 'isMTGSCluster'
 LAYER_ATTR = 'mtGSLayer'
 SLOT_ATTR = 'mtGSSlot'
-# Tên card mẫu đã nhân ra card, để BAKE chia group theo mẫu
+# GS layer bắt đầu của nhóm layer mà cụm thuộc về (trên gsCluster#)
+START_ATTR = 'mtGSLayerStart'
+# Tên card mẫu đã nhân ra card, để chia GS layer theo mẫu
 TEMPLATE_ATTR = 'mtGSTemplate'
 # Độ dời tầng đã cộng vào từng CV của pathCurve (x y z nối tiếp), để lần căn sau trừ ra
 OFFSET_ATTR = 'mtGSOffset'
+# Độ dời còn trong tweak của các CV đã mất vì curve gốc giảm số CV (nối tiếp OFFSET_ATTR). Maya
+# không cho xoá tweak ở chỉ số vượt quá số CV, tăng CV lại thì chúng hiện ra
+REST_ATTR = 'mtGSOffsetRest'
 # Node network giữ mẫu của từng lớp: attr message (multi), tên + chỉ số lớp
 SETTINGS_NODE = 'MT_GSCardSettings'
 TEMPLATE_LINK = 'mtGSTemplates'
@@ -56,6 +63,8 @@ LAYERS = (
     (u'Breakup', 2, 'breakup'),
     (u'Flyaway', 1, 'flyaway'),
 )
+# Số GS layer tối đa trong một collection
+MAX_GS_LAYERS = 80
 # Khe hở giữa hai thẻ liền nhau: tỉ lệ so với bề ngang thẻ rộng nhất của cụm
 GAP_RATIO = 0.03
 # Độ dốc lớn nhất của các tầng khi tách dần khỏi gốc (độ dời / quãng đường từ gốc)
@@ -216,13 +225,23 @@ def _has_cards(shape):
 
 
 def target_curves():
-    """Curve đang chọn sẽ nhận card: bỏ Guide, bỏ pathCurve của GS."""
-    return [s for s in _curve_shapes(_selected_objects())
-            if not guide_display.guide_transform(s) and not generator_of(s)]
+    """Curve đang chọn sẽ nhận card, kể cả Guide. Chỉ bỏ pathCurve của GS."""
+    return [s for s in _curve_shapes(_selected_objects()) if not generator_of(s)]
 
 
 def _clusters():
     return cmds.ls('*.' + CLUSTER_ATTR, objectsOnly=True, long=True) or []
+
+
+def _newest_cluster():
+    """Cụm tạo sau cùng, None nếu chưa có. Đọc theo thứ tự trong group chung: cmds.ls không trả về
+    theo thứ tự tạo."""
+    every = _clusters()
+    if len(every) < 2 or not cmds.objExists('|' + ROOT_GROUP):
+        return every[0] if every else None
+    known = set(every)
+    children = cmds.listRelatives('|' + ROOT_GROUP, children=True, fullPath=True) or []
+    return ([c for c in children if c in known] or every)[-1]
 
 
 def cluster_cards(cluster):
@@ -341,6 +360,10 @@ def _templates_by_name():
     if not curves:
         curves = [s for g in cmds.ls(type=GEN) or []
                   for s in cmds.listConnections(g + '.inputCurve') or []]
+    # Bỏ card của tool trước khi đọc từng card: scene nhiều cụm thì nhanh hơn hẳn
+    made = set(_card_groups())
+    curves = [c for c in cmds.ls(curves, long=True) or [] if c.rpartition('|')[0] not in made] \
+        if curves else []
     cards = [card for card in cards_in(curves) if not _is_layered(card.curve)]
     return [[card for card in cards if _card_label(card).lower().startswith(prefix)]
             for _, _, prefix in LAYERS]
@@ -379,40 +402,129 @@ def _layer_node(collection, attr, index):
     return nodes[0] if nodes else None
 
 
-def free_layer_start():
-    """GS layer đầu tiên mà nó và các layer kế tiếp (đủ cho mọi lớp) đều chưa dùng."""
+def _gs_option(name, default):
+    """Một số trong Options của GS CurveTools, không đọc được thì trả về default."""
+    path = cmds.internalVar(userPrefDir=True) + 'gs_curvetools/user_settings_v2.json'
+    try:
+        with io.open(path, encoding='utf-8') as handle:
+            return int(json.load(handle)[name])
+    except (IOError, OSError, ValueError, KeyError, TypeError):
+        return default
+
+
+def gs_layer_count():
+    """Số GS layer đang bật trong Options của GS CurveTools. Không đọc được thì lấy mức tối đa."""
+    return min(MAX_GS_LAYERS, max(2, _gs_option('numberOfActiveLayers', MAX_GS_LAYERS)))
+
+
+def gs_layer_names(indices):
+    """Tên các GS layer như ghi trên nút của cửa sổ GS: layer 10 tới 19 là A tới J, trừ khi bật
+    tuỳ chọn chỉ dùng số."""
+    letters = '' if _gs_option('layerNumbersOnly', 0) else 'ABCDEFGHIJ'
+    return [letters[i - 10] if 0 <= i - 10 < len(letters) else str(i) for i in indices]
+
+
+def _card_groups():
+    """Mọi group gsCard# của tool trong scene (tên dài)."""
+    return cmds.ls('*.' + LAYER_ATTR, objectsOnly=True, long=True) or []
+
+
+def _card_key(group):
+    """(lớp, tên mẫu) của group gsCard#. Card của script thử không lưu tên mẫu thì tên rỗng."""
+    name = ''
+    if cmds.attributeQuery(TEMPLATE_ATTR, node=group, exists=True):
+        name = cmds.getAttr(group + '.' + TEMPLATE_ATTR) or ''
+    return cmds.getAttr(group + '.' + LAYER_ATTR), name
+
+
+def _stored_start(cluster):
+    """GS layer bắt đầu đã lưu của cụm, None với cụm chưa chia layer theo mẫu."""
+    if cluster and cmds.attributeQuery(START_ATTR, node=cluster, exists=True):
+        return cmds.getAttr(cluster + '.' + START_ATTR)
+    return None
+
+
+def _store_start(cluster, start):
+    if not cmds.attributeQuery(START_ATTR, node=cluster, exists=True):
+        cmds.addAttr(cluster, longName=START_ATTR, attributeType='long')
+    cmds.setAttr(cluster + '.' + START_ATTR, start)
+
+
+def _layer_usage(collection, moving=()):
+    """{GS layer: tập chủ} của các layer đang có đồ. Chủ là (layer bắt đầu, lớp, tên mẫu) với card
+    của tool, None với thứ khác (card người dùng, card mẫu). Bỏ qua card trong các group moving."""
+    starts, owners = {}, {}
+    for group in _card_groups():
+        cluster = group.rpartition('|')[0]
+        if cluster not in starts:
+            starts[cluster] = _stored_start(cluster)
+        owners[group] = (starts[cluster],) + _card_key(group)
+    usage = {}
+    for attr in ('gsCurveLayers', 'gsGeoLayers'):
+        for index in cmds.getAttr(collection + '.' + attr, multiIndices=True) or []:
+            node = _layer_node(collection, attr, index)
+            members = cmds.editDisplayLayerMembers(node, query=True, fullNames=True) if node else []
+            for member in members or []:
+                group = member.rpartition('|')[0]
+                if group not in moving:
+                    usage.setdefault(index, set()).add(owners.get(group))
+    return usage
+
+
+def _layer_keys(extra=()):
+    """Mọi (lớp, tên mẫu) cần GS layer, theo thứ tự lớp rồi thứ tự mẫu đã Set. extra: khoá của
+    card có sẵn, mẫu của nó có thể đã bị bỏ khỏi danh sách."""
+    keys = []
+    for key in [(layer, _card_label(card)) for layer, cards in enumerate(templates())
+                for card in cards] + sorted(extra):
+        if key not in keys:
+            keys.append(key)
+    return sorted(keys, key=lambda key: key[0])
+
+
+def plan_layers(start, extra=(), moving=()):
+    """Chia mỗi mẫu một GS layer kể từ start: ({(lớp, tên mẫu): GS layer}, [khoá phải dùng chung]).
+
+    Mẫu đã có layer riêng trong nhóm bắt đầu từ start thì dùng tiếp layer đó, nên thêm mẫu mới các
+    mẫu cũ không bị đổi layer. Mẫu còn lại lấy lần lượt các layer trống, không trộn vào layer đang
+    có thứ khác. Mẫu chưa có thẻ nào cũng được giữ chỗ. Layer cuối của GS dành cho card mẫu."""
     collection = gs_collection()
     if not collection:
-        return 0
-    for start in range(0, 80 - len(LAYERS)):
-        used = False
-        for index in range(start, start + len(LAYERS)):
-            node = _layer_node(collection, 'gsCurveLayers', index)
-            if node and cmds.editDisplayLayerMembers(node, query=True):
-                used = True
-        if not used:
-            return start
-    return 0
+        return {}, []
+    usage = _layer_usage(collection, moving)
+    plan, crowded = {}, []
+    for index in sorted(usage):
+        owner = list(usage[index])[0]
+        if len(usage[index]) == 1 and owner and owner[0] == start:
+            plan.setdefault(owner[1:], index)
+    last = gs_layer_count() - 1
+    free = [i for i in list(range(start, last)) + list(range(min(start, last))) if i not in usage]
+    for key in _layer_keys(extra):
+        if key in plan:
+            continue
+        if free:
+            plan[key] = free.pop(0)
+        else:
+            crowded.append(key)
+            plan[key] = min([i for k, i in plan.items() if k[0] == key[0]] or [min(start, last)])
+    return plan, crowded
 
 
 def layer_start():
-    """GS layer của lớp Base cho card tạo sau: tiếp các layer của cụm mới nhất nếu cụm đó đã chia
-    mỗi lớp một layer, không thì nhóm layer trống đầu tiên."""
+    """GS layer bắt đầu cho card tạo sau: cùng nhóm với cụm mới nhất nếu cụm đó đã chia theo mẫu,
+    không thì chỗ đầu tiên có đủ layer trống liền nhau cho mọi mẫu."""
+    start = _stored_start(_newest_cluster())
+    if start is not None:
+        return start
     collection = gs_collection()
     if not collection:
         return 0
-    index_of = {}
-    for index in cmds.getAttr(collection + '.gsCurveLayers', multiIndices=True) or []:
-        index_of[_layer_node(collection, 'gsCurveLayers', index)] = index
-    layers, starts = set(), set()
-    for (layer, _), card in [c for cluster in _clusters()[-1:] for c in cluster_cards(cluster)]:
-        nodes = cmds.listConnections(card.curve + '.drawOverride', source=True, destination=False,
-                                     type='displayLayer') or [None]
-        layers.add(layer)
-        starts.add(index_of.get(nodes[0], -len(LAYERS)) - layer)
-    if len(layers) > 1 and len(starts) == 1 and min(starts) >= 0:
-        return starts.pop()
-    return free_layer_start()
+    usage = _layer_usage(collection)
+    last, size = gs_layer_count() - 1, max(1, len(_layer_keys()))
+    for start in range(0, last - size + 1):
+        if not any(index in usage for index in range(start, start + size)):
+            return start
+    return next((index for index in range(last) if index not in usage), 0)
 
 
 def ensure_gs_layer(index):
@@ -431,6 +543,66 @@ def ensure_gs_layer(index):
             cmds.connectAttr(node + '.message', '{}.{}[{}]'.format(collection, attr, index))
         out.append(node)
     return out
+
+
+def _assign_layers(cards, plan):
+    """Đưa cards ([(khoá, Card)]) vào GS layer theo plan. Trả về ({khoá: GS layer}, [layer đang ẩn])."""
+    groups = {}
+    for key, card in cards:
+        groups.setdefault(key, []).append(card)
+    hidden = set()
+    for key, items in groups.items():
+        nodes = ensure_gs_layer(plan[key])
+        for node, members in zip(nodes, ([c.curve for c in items], [c.geo for c in items])):
+            cmds.editDisplayLayerMembers(node, members, noRecurse=True)
+            if not cmds.getAttr(node + '.visibility'):
+                hidden.add(plan[key])
+    return dict((key, plan[key]) for key in groups), sorted(hidden)
+
+
+def _lowest_layer(cards):
+    """GS layer nhỏ nhất đang chứa cards, None nếu chưa card nào nằm trong GS layer."""
+    collection = gs_collection()
+    index_of = {}
+    for index in cmds.getAttr(collection + '.gsCurveLayers', multiIndices=True) or []:
+        index_of[_layer_node(collection, 'gsCurveLayers', index)] = index
+    found = []
+    for card in cards:
+        nodes = cmds.listConnections(card.curve + '.drawOverride', source=True, destination=False,
+                                     type='displayLayer') or []
+        found += [index_of[node] for node in nodes if node in index_of]
+    # Layer cuối là chỗ của card mẫu, không tính
+    found = [index for index in found if index < gs_layer_count() - 1]
+    return min(found) if found else None
+
+
+def split_layers(start=None):
+    """Chia lại GS layer theo mẫu cho card đã có trong cụm đang chọn (không chọn gì: mọi cụm).
+    start: GS layer bắt đầu, None thì vào chung nhóm với cụm mới nhất, chưa có nhóm nào thì giữ
+    layer thấp nhất các card đang nằm. Một bước undo. Trả về dict kết quả, None nếu không có card."""
+    if not gs_collection():
+        raise RuntimeError(u"Scene chưa có GS layer: mở cửa sổ GS CurveTools rồi thử lại.")
+    clusters = target_clusters()
+    cards = [(_card_key(_parent(card.curve)), card)
+             for cluster in clusters for _, card in cluster_cards(cluster)]
+    if not cards:
+        return None
+    if start is None:
+        start = _stored_start(_newest_cluster())
+    if start is None:
+        start = _lowest_layer([card for _, card in cards])
+    if start is None:
+        start = layer_start()
+    plan, crowded = plan_layers(start, extra=set(key for key, _ in cards),
+                                moving=set(_parent(card.curve) for _, card in cards))
+    cmds.undoInfo(openChunk=True, chunkName='MT_GSCardLayersSplit')
+    try:
+        layers, hidden = _assign_layers(cards, plan)
+        for cluster in clusters:
+            _store_start(cluster, start)
+    finally:
+        cmds.undoInfo(closeChunk=True)
+    return {'cards': len(cards), 'layers': layers, 'hidden_layers': hidden, 'crowded': crowded}
 
 
 # ---------------------------------------------------------------------------
@@ -625,17 +797,38 @@ def _cv_fractions(shape):
     return out
 
 
+def _read_values(node, attr):
+    if not cmds.attributeQuery(attr, node=node, exists=True):
+        return []
+    return list(cmds.getAttr(node + '.' + attr) or [])
+
+
+def _save_values(node, attr, values):
+    if not cmds.attributeQuery(attr, node=node, exists=True):
+        cmds.addAttr(node, longName=attr, dataType='doubleArray')
+    cmds.setAttr(node + '.' + attr, values, type='doubleArray')
+
+
 def _stored_offset(card, count):
-    """Độ dời tầng đang có trên pathCurve cho count CV. Số CV đã đổi (nút Rebuild của GS) thì nội
-    suy theo thứ tự CV, để lần căn sau không dời chồng lên lần trước."""
-    values = []
-    if cmds.attributeQuery(OFFSET_ATTR, node=card.curve, exists=True):
-        values = cmds.getAttr(card.curve + '.' + OFFSET_ATTR) or []
+    """Độ dời tầng đang có trên pathCurve cho count CV, để lần căn sau không dời chồng lên lần
+    trước. Số CV đã đổi thì tuỳ cách đổi: curve gốc đổi số CV (ô CVs) thì độ dời là tweak, vẫn nằm
+    ở đúng chỉ số CV cũ, CV thêm vào chưa có; nút Rebuild của GS dựng lại cả curve đã dời nên nội
+    suy theo thứ tự CV."""
+    values = _read_values(card.curve, OFFSET_ATTR)
     size = len(values) // 3
     if size < 2 or count < 2:
         return [0.0] * (3 * count)
     if size == count:
-        return list(values)
+        return values
+    if _source_of(card.shape):
+        values += _read_values(card.curve, REST_ATTR) + [0.0] * (3 * count)
+        return values[:3 * count]
+    return _spread(values, count)
+
+
+def _spread(values, count):
+    """Độ dời từng CV (x y z nối tiếp) nội suy theo thứ tự CV sang count CV."""
+    size = len(values) // 3
     out = []
     for k in range(count):
         place = k * (size - 1) / float(count - 1)
@@ -658,9 +851,24 @@ def _write_offset(card, values):
         raise RuntimeError(u"{}: số CV không khớp ({} và {}).".format(
             card.curve, len(current) // 3, len(values) // 3))
     cmds.setAttr(plug, *[c - o + v for c, o, v in zip(current, old, values)])
-    if not cmds.attributeQuery(OFFSET_ATTR, node=card.curve, exists=True):
-        cmds.addAttr(card.curve, longName=OFFSET_ATTR, dataType='doubleArray')
-    cmds.setAttr(card.curve + '.' + OFFSET_ATTR, values, type='doubleArray')
+    rest = []
+    if _source_of(card.shape):
+        rest = (_read_values(card.curve, OFFSET_ATTR)
+                + _read_values(card.curve, REST_ATTR))[3 * count:]
+    if rest or cmds.attributeQuery(REST_ATTR, node=card.curve, exists=True):
+        _save_values(card.curve, REST_ATTR, rest)
+    _save_values(card.curve, OFFSET_ATTR, values)
+
+
+def spread_offsets(shape):
+    """Curve gốc shape vừa tăng số CV mà giữ nguyên dáng: chia lại khe tầng của các card đang bám cho
+    số CV mới. Khác với căn lại, Orientation và Twist chỉnh tay được giữ."""
+    for follower in _followers(shape):
+        card = Card(follower)
+        count = cmds.getAttr(follower + '.spans') + cmds.getAttr(follower + '.degree')
+        old = _read_values(card.curve, OFFSET_ATTR)
+        if len(old) >= 6 and len(old) != 3 * count:
+            _write_offset(card, _spread(old, count))
 
 
 def _clear_offset(card):
@@ -731,6 +939,10 @@ def _clone(template, parent, layer, slot):
     card = cards_in([group])
     if len(card) != 1 or card[0].gen == template.gen:
         raise RuntimeError(u"Không nhân bản được card mẫu {}.".format(_card_label(template)))
+    # Dữ liệu sóng, xoắn của card mẫu không đúng với dáng mới. curve_groom dùng file này nên chỉ
+    # import khi chạy
+    from SourceCode.Logic import curve_groom
+    curve_groom.forget(card[0].curve)
     return card[0]
 
 
@@ -807,8 +1019,8 @@ def _root_group():
 
 def create(shapes=None, live=True, use_twist=True, layer_start=None):
     """Tạo cụm card GS cho các curve (mặc định: đang chọn). Một bước undo.
-    live: card bám curve gốc. layer_start: GS layer của lớp Base, các lớp sau kế tiếp; None thì
-    card nằm cùng GS layer với mẫu. Trả về dict kết quả."""
+    live: card bám curve gốc. layer_start: mỗi mẫu một GS layer kể từ layer này; None thì card nằm
+    cùng GS layer với mẫu. Trả về dict kết quả."""
     shapes = target_curves() if shapes is None else shapes
     todo = [s for s in shapes if not _has_cards(s)]
     if not gs_loaded():
@@ -817,30 +1029,28 @@ def create(shapes=None, live=True, use_twist=True, layer_start=None):
     if not any(table):
         raise RuntimeError(u"Chưa có card GS mẫu cho lớp nào: chọn card GS rồi bấm Set.")
     if not shapes:
-        raise RuntimeError(u"Hãy chọn Curve (hoặc group Curve) cần tạo card. Guide và pathCurve "
-                           u"của GS bị bỏ qua. Guide Mode đang bật thì Curve bị khoá, tắt nó trước.")
+        raise RuntimeError(u"Hãy chọn Curve hoặc Guide (hoặc group chứa chúng) cần tạo card, "
+                           u"pathCurve của GS bị bỏ qua. Guide Mode bật thì chọn được Guide, tắt "
+                           u"thì chọn được Curve thường.")
     if not todo:
         raise RuntimeError(u"Các Curve đang chọn đều đã có card.")
     proxy = _proxy()
     started = time.time()
-    clusters, total, hidden = [], 0, []
+    clusters, made = [], []
+    layers, hidden, crowded = {}, [], []
     cmds.undoInfo(openChunk=True, chunkName='MT_GSCardLayers')
     try:
         parent = _root_group()
-        display = {}
+        plan = {}
         if layer_start is not None:
-            for layer in range(len(LAYERS)):
-                nodes = ensure_gs_layer(layer_start + layer) if table[layer] else None
-                if nodes:
-                    display[layer] = nodes
-                    if not all(cmds.getAttr(n + '.visibility') for n in nodes):
-                        hidden.append(layer_start + layer)
-        members = dict((layer, ([], [])) for layer in display)
+            plan, crowded = plan_layers(layer_start)
         for shape in todo:
             cluster = _long(cmds.createNode('transform', name='gsCluster#', parent=parent,
                                             skipSelect=True))
             cmds.addAttr(cluster, longName=CLUSTER_ATTR, attributeType='bool', defaultValue=True)
             clusters.append(cluster)
+            if plan:
+                _store_start(cluster, layer_start)
             length = _world_length(shape)
             plug = _world_plug(shape)
             cards = []
@@ -852,22 +1062,19 @@ def create(shapes=None, live=True, use_twist=True, layer_start=None):
                     card = _clone(template, cluster, layer, slot)
                     _follow(card, plug)
                     cards.append(card)
-                    if layer in display:
-                        members[layer][0].append(card.curve)
-                        members[layer][1].append(card.geo)
+                    made.append(((layer, _card_label(template)), card))
             arrange_cluster(cards, proxy, use_twist)
             if not live:
                 for card in cards:
                     detach(card)
-            total += len(cards)
-        for layer, groups in members.items():
-            for node, items in zip(display[layer], groups):
-                cmds.editDisplayLayerMembers(node, items, noRecurse=True)
+        if plan:
+            layers, hidden = _assign_layers(made, plan)
         cmds.select(clusters, replace=True)
     finally:
         cmds.undoInfo(closeChunk=True)
-    return {'clusters': clusters, 'cards': total, 'skipped': len(shapes) - len(todo),
-            'proxy': bool(proxy), 'hidden_layers': hidden, 'seconds': time.time() - started}
+    return {'clusters': clusters, 'cards': len(made), 'skipped': len(shapes) - len(todo),
+            'proxy': bool(proxy), 'layers': layers, 'hidden_layers': hidden, 'crowded': crowded,
+            'seconds': time.time() - started}
 
 
 def rearrange(use_twist=True):
@@ -894,45 +1101,6 @@ def detach_cards():
         return sum(1 for card in cards if detach(card))
     finally:
         cmds.undoInfo(closeChunk=True)
-
-
-def bake_cards(cards=None):
-    """Biến card (mặc định: target_cards) thành mesh thường, không cần GS CurveTools.
-    Mesh chia vào HairCards_Baked_GRP theo lớp và mẫu, như bản cũ. pathCurve và group đã trống bị
-    xoá, Curve gốc giữ nguyên. Một bước undo. Trả về {tên group: [mesh đã bake]}."""
-    cards = target_cards() if cards is None else cards
-    names = [[_card_label(card) for card in group] for group in templates()] if cards else []
-    result, baked = {}, []
-    cmds.undoInfo(openChunk=True, chunkName='MT_BakeCards')
-    try:
-        for card in cards:
-            group = _parent(card.curve)
-            layer = template = None
-            if cmds.attributeQuery(LAYER_ATTR, node=group, exists=True):
-                layer = cmds.getAttr(group + '.' + LAYER_ATTR)
-            if cmds.attributeQuery(TEMPLATE_ATTR, node=group, exists=True):
-                template = cmds.getAttr(group + '.' + TEMPLATE_ATTR)
-            label = hair_card._bake_label(layer, template or 'Card', names)
-            matrix = cmds.xform(card.geo, query=True, worldSpace=True, matrix=True)
-            cmds.delete(card.geo, constructionHistory=True)
-            geo = _long(cmds.parent(card.geo, hair_card._bake_group(label), relative=True)[0])
-            cmds.setAttr(geo + '.inheritsTransform', 1)
-            cmds.xform(geo, worldSpace=True, matrix=matrix)
-            result.setdefault(label + '_GRP', []).append(geo)
-            baked.append(geo)
-            cmds.delete(card.curve)
-            # Group gsCard, gsCluster, group chung: xoá khi đã trống
-            while group and not cmds.listRelatives(group, children=True):
-                outer = _parent(group)
-                cmds.delete(group)
-                group = outer
-        if baked:
-            # GS layer của mesh card ở chế độ Reference: đưa ra để chọn được mesh
-            cmds.editDisplayLayerMembers('defaultLayer', baked, noRecurse=True)
-            cmds.select(sorted(set(_parent(geo) for geo in baked)), replace=True)
-    finally:
-        cmds.undoInfo(closeChunk=True)
-    return result
 
 
 def select_layer(layer):

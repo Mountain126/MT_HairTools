@@ -448,6 +448,8 @@ def fit_curves(selected=None, keep=(), border=None, blend=None, cvs=None):
     border = guide_display.get_setting('fitBorder') if border is None else border
     blend = guide_display.get_setting('fitBlend') if blend is None else blend
     cvs = guide_display.get_setting('fitCVs') if cvs is None else cvs
+    # curve_groom dùng lại hàm của file này nên chỉ import khi chạy
+    from SourceCode.Logic import curve_groom
     block, head = check_setup()
     picked = pick(selected)
     nodes = picked['nodes']
@@ -502,6 +504,8 @@ def fit_curves(selected=None, keep=(), border=None, blend=None, cvs=None):
                 result['stuck'].append(node)
                 continue
             _keep_size(node, size)
+            # Dáng mới thay hẳn dáng cũ: sóng, xoắn, clump đã lưu trên Curve không còn đúng nữa
+            curve_groom.forget(node)
             done.append(node)
             weight = plan['weight']
             result['outer' if weight <= 0.02 else 'inner' if weight >= 0.9 else 'middle'].append(node)

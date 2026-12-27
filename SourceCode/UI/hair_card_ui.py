@@ -7,7 +7,7 @@ import sys
 import maya.cmds as cmds
 import maya.api.OpenMaya as om2
 
-# hair_card, guide_bind: chỉ để mở và bake card tạo bằng bản cũ (node mtHairCard, mtGuideBind)
+# hair_card, guide_bind: chỉ để mở card tạo bằng bản cũ (node mtHairCard, mtGuideBind)
 from SourceCode.Logic import hair_card, guide_bind, gs_card_layers
 from SourceCode.Logic import guide_display
 if sys.version_info[0] < 3:
@@ -22,7 +22,7 @@ else:
 
 BTN_H = 26
 EMPTY_TEXT = "Chưa có mẫu"
-NOTHING_TEXT = "Vùng chọn không có card. Chọn Curve, card hoặc group card, hoặc bỏ chọn để tác động mọi card."
+NOTHING_TEXT = "Vùng chọn không có card. Chọn Curve, Guide, card hoặc group card, hoặc bỏ chọn để tác động mọi card."
 # GS layer do người dùng gõ, None là tự chọn
 _STATE = {'layer': None}
 
@@ -51,15 +51,48 @@ def _checked(name):
     return cmds.checkBox(name, query=True, value=True)
 
 
+def _layer_start():
+    """GS layer bắt đầu: số người dùng gõ, chưa gõ thì tự chọn."""
+    return gs_card_layers.layer_start() if _STATE['layer'] is None else _STATE['layer']
+
+
+def _layer_names(indices):
+    return ", ".join(gs_card_layers.gs_layer_names(indices))
+
+
+def _layer_text(layers):
+    """Ví dụ "GS layer: Base 4, 5 - Breakup A, B" từ {(lớp, tên mẫu): GS layer}."""
+    parts = []
+    for layer, (name, _, _) in enumerate(gs_card_layers.LAYERS):
+        numbers = sorted(set(index for key, index in layers.items() if key[0] == layer))
+        if numbers:
+            parts.append("{} {}".format(name, _layer_names(numbers)))
+    return " GS layer: {}.".format(" - ".join(parts)) if parts else ""
+
+
+def _warn_layers(result):
+    if result['crowded']:
+        cmds.warning("Không đủ GS layer trống, các mẫu này phải dùng chung layer: {}. Tăng số layer "
+                     "trong Options của GS CurveTools rồi bấm Chia lại GS layer theo mẫu.".format(
+                         ", ".join(name for _, name in result['crowded'])))
+    if result['hidden_layers']:
+        cmds.warning("GS layer {} đang ẩn nên card chưa hiện.".format(
+            _layer_names(result['hidden_layers'])))
+
+
 def refresh_template(*args):
     """Ô tên mẫu của từng lớp và ô GS layer."""
     if not cmds.textField('mt_card_layer_tpl0', exists=True):
         return
+    start = _layer_start()
+    plan = gs_card_layers.plan_layers(start)[0] if _checked('mt_card_use_gs_layer') else {}
     for layer, cards in enumerate(gs_card_layers.templates()):
-        text = ", ".join(gs_card_layers._card_label(card) for card in cards) or EMPTY_TEXT
-        cmds.textField('mt_card_layer_tpl%d' % layer, edit=True, text=text, annotation=text)
-    if _STATE['layer'] is None:
-        cmds.intField('mt_card_gs_layer', edit=True, value=gs_card_layers.layer_start())
+        names = [gs_card_layers._card_label(card) for card in cards]
+        lines = ["{}: GS layer {}".format(name, _layer_names([plan[(layer, name)]]))
+                 if (layer, name) in plan else name for name in names]
+        cmds.textField('mt_card_layer_tpl%d' % layer, edit=True, text=", ".join(names) or EMPTY_TEXT,
+                       annotation="\n".join(lines) or EMPTY_TEXT)
+    cmds.intField('mt_card_gs_layer', edit=True, value=start)
 
 
 def scene_changed(*args):
@@ -70,12 +103,11 @@ def scene_changed(*args):
 
 def _layer_typed(value, *args):
     _STATE['layer'] = value
+    refresh_template()
 
 
 def create_layered_cards(*args):
-    start = None
-    if _checked('mt_card_use_gs_layer'):
-        start = gs_card_layers.layer_start() if _STATE['layer'] is None else _STATE['layer']
+    start = _layer_start() if _checked('mt_card_use_gs_layer') else None
     try:
         result = gs_card_layers.create(live=_checked('mt_card_live'), use_twist=_checked('mt_card_twist'),
                                        layer_start=start)
@@ -85,30 +117,22 @@ def create_layered_cards(*args):
     text = "Tạo {} cụm card nhiều lớp ({} thẻ).".format(len(result['clusters']), result['cards'])
     if result['skipped']:
         text += " Bỏ qua {} Curve đã có card.".format(result['skipped'])
-    _info(text)
+    _info(text + _layer_text(result['layers']))
     if not result['proxy']:
         cmds.warning("Chưa đặt Proxy Mesh: mặt card chưa được quay ra ngoài.")
-    if result['hidden_layers']:
-        cmds.warning("GS layer {} đang ẩn nên card chưa hiện.".format(
-            ", ".join(str(i) for i in result['hidden_layers'])))
+    _warn_layers(result)
 
 
-def bake_cards(*args):
-    # Đọc vùng chọn trước: bake xong thì vùng chọn đổi
-    cards = gs_card_layers.target_cards()
-    cmds.undoInfo(openChunk=True, chunkName='MT_BakeCards')
+def split_layers(*args):
     try:
-        # Card tạo bằng bản cũ còn trong scene thì bake cùng lúc
-        result = hair_card.bake_cards()
-        for name, meshes in gs_card_layers.bake_cards(cards).items():
-            result.setdefault(name, []).extend(meshes)
-    finally:
-        cmds.undoInfo(closeChunk=True)
+        result = gs_card_layers.split_layers(_STATE['layer'])
+    except RuntimeError as error:
+        return cmds.warning("%s" % error)
     if not result:
-        return cmds.warning(NOTHING_TEXT if cmds.ls(selection=True) else "Scene không có card để bake.")
-    total = sum(len(items) for items in result.values())
-    _info("Bake {} card, chia vào {} group theo lớp trong {}.".format(
-        total, len(result), hair_card.BAKE_ROOT))
+        return cmds.warning(NOTHING_TEXT if cmds.ls(selection=True) else "Scene chưa có cụm card nào.")
+    refresh_template()
+    _info("Chia {} card theo mẫu.{}".format(result['cards'], _layer_text(result['layers'])))
+    _warn_layers(result)
 
 
 def arrange_cards(*args):
@@ -173,33 +197,18 @@ def build(parent, label=" Card Layers "):
     frame = cmds.frameLayout(label=label, collapsable=True, collapse=True, parent=parent,
                              bgc=_color(33, 41, 84), font="boldLabelFont", marginHeight=6, marginWidth=6)
     cmds.columnLayout(adjustableColumn=True, parent=frame, rowSpacing=6)
-    cmds.text(label="Mỗi Curve một cụm card GS CurveTools bám Curve đó:\n"
+    cmds.text(label="Mỗi Curve hoặc Guide một cụm card GS CurveTools:\n"
                     "1 Base, 1 Structural, 2 Breakup, 1 Flyaway, xếp tầng từ da ra ngoài",
               align="left", font="boldLabelFont")
-    # CREATE LAYERED CARDS và BAKE chia 62/38 bề rộng (giống GENERATE và APPLY)
-    row = cmds.formLayout(height=BTN_H + 8)
-    btn_create = cmds.button(label="CREATE LAYERED CARDS", h=BTN_H + 8,
-                annotation="Tạo cụm card GS CurveTools cho mọi Curve đang chọn chưa có card\n"
-                           "(Guide Mode đang bật thì Curve thường bị khoá: tắt Guide Mode ở mục Edit Curves để chọn Curve)\n"
+    cmds.button(label="CREATE LAYERED CARDS", h=BTN_H + 8,
+                annotation="Tạo cụm card GS CurveTools cho mọi Curve, Guide đang chọn chưa có card\n"
+                           "(Guide Mode ở mục Edit Curves: bật thì chọn được Guide, tắt thì chọn được Curve thường)\n"
                            "Mỗi thẻ nhân từ card mẫu của lớp, mặt quay ra ngoài Proxy, chỉnh tiếp bằng cửa sổ GS CurveTools\n"
                            "Lớp chưa có mẫu thì không có thẻ\n"
                            "Card nằm trong group GS_CardLayers_GRP, Curve giữ nguyên chỗ\n"
                            "Xoá Curve thì card còn lại và đứng yên: xoá thêm group gsCluster# của nó\n"
                            "Cả lần bấm là một bước Undo",
                 command=create_layered_cards)
-    btn_bake = cmds.button(label="BAKE", h=BTN_H + 8,
-                           annotation="Biến card thành mesh thường (không còn bám Curve, không cần GS CurveTools)\n"
-                                      "Mesh được chia vào group theo lớp: HairCards_Baked_GRP > Base_GRP, Structural_GRP, Breakup_GRP, Flyaway_GRP\n"
-                                      "Lớp có nhiều mẫu thì tách theo mẫu (Structural_1_GRP, Structural_2_GRP), bake nhiều lần thì gom tiếp vào group cũ\n"
-                                      "Curve gốc được giữ, pathCurve của card bị xoá nên không chỉnh bằng GS CurveTools được nữa\n"
-                                      "Đang chọn Curve hoặc card: chỉ bake các card đó, không chọn gì thì mọi card\n"
-                                      "Một bước undo",
-                           command=bake_cards)
-    cmds.formLayout(row, edit=True,
-                    attachForm=[(btn_create, "left", 0), (btn_create, "top", 0), (btn_create, "bottom", 0),
-                                (btn_bake, "right", 0), (btn_bake, "top", 0), (btn_bake, "bottom", 0)],
-                    attachPosition=[(btn_create, "right", 3, 62), (btn_bake, "left", 3, 62)])
-    cmds.setParent('..')
     cmds.checkBox('mt_card_live', value=True, label="Bám Curve",
                   annotation="Bật: kéo Guide, dời CV hay dời cả Curve thì card chạy theo\n"
                              "Tắt: card tạo ra là card GS thường, không còn liên quan tới Curve")
@@ -208,12 +217,17 @@ def build(parent, label=" Card Layers "):
                              "Tắt: chỉ dùng Orientation, thẻ không bị xoắn")
     cmds.rowLayout(numberOfColumns=2, adjustableColumn=1, columnWidth2=(270, 50),
                    columnAttach2=('left', 'both'))
-    cmds.checkBox('mt_card_use_gs_layer', value=True, label="Mỗi lớp một GS layer, Base ở layer số",
-                  annotation="Bật: 4 lớp nằm ở 4 GS layer liền nhau để ẩn, hiện, chọn theo lớp trên cửa sổ GS CurveTools\n"
-                             "Số layer tự chọn: tiếp các layer của cụm đã có, chưa có thì nhóm layer trống đầu tiên\n"
+    cmds.checkBox('mt_card_use_gs_layer', value=True, label="Mỗi mẫu một GS layer, bắt đầu từ layer",
+                  changeCommand=refresh_template,
+                  annotation="Bật: thẻ nhân từ cùng một mẫu nằm chung một GS layer, mỗi mẫu một layer riêng\n"
+                             "để ẩn, hiện, chọn, chỉnh theo từng mẫu trên cửa sổ GS CurveTools\n"
+                             "Thứ tự: các mẫu Base, rồi Structural, Breakup, Flyaway. Để chuột lên ô tên mẫu để xem layer của từng mẫu\n"
+                             "Card tạo sau vào đúng layer của mẫu đó, layer đang chứa thứ khác thì được bỏ qua\n"
                              "Tắt (hoặc scene chưa mở GS CurveTools): card nằm cùng GS layer với card mẫu")
-    cmds.intField('mt_card_gs_layer', minValue=0, maxValue=80 - len(gs_card_layers.LAYERS), h=BTN_H - 4,
-                  annotation="GS layer của lớp Base, các lớp sau kế tiếp", changeCommand=_layer_typed)
+    cmds.intField('mt_card_gs_layer', minValue=0, maxValue=gs_card_layers.MAX_GS_LAYERS - 1, h=BTN_H - 4,
+                  annotation="GS layer của mẫu đầu tiên, các mẫu sau lấy lần lượt các layer trống kế tiếp\n"
+                             "Nút A tới J trên cửa sổ GS CurveTools là layer 10 tới 19\n"
+                             "Gõ số khác để nhóm card tạo sau nằm ở các layer riêng", changeCommand=_layer_typed)
     cmds.setParent('..')
 
     cmds.separator(h=2, style='in')
@@ -248,11 +262,16 @@ def build(parent, label=" Card Layers "):
                     command=_bind(select_layer, layer))
     cmds.setParent('..')
     cmds.button(label="Căn lại hướng mặt và tầng", h=BTN_H,
-                annotation="Dùng sau khi đổi Width, Profile, L-Div hoặc kéo Guide nhiều\n"
+                annotation="Dùng sau khi đổi Width, Profile, L-Div, đổi số CV của Curve, Guide hoặc kéo Guide nhiều\n"
                            "Gốc thẻ đứng yên, chỉ các CV sau gốc được dời thành tầng, CV kéo tay vẫn giữ\n"
                            "Orientation và Twist được tính lại, thông số GS khác giữ nguyên\n"
                            "Đang chọn Curve hoặc card: chỉ căn các cụm đó, không chọn gì thì mọi cụm",
                 command=arrange_cards)
+    cmds.button(label="Chia lại GS layer theo mẫu", h=BTN_H,
+                annotation="Dùng cho card đã tạo từ trước còn nằm chung layer: mỗi mẫu một GS layer riêng, kể từ số layer ở trên\n"
+                           "Card giữ nguyên dáng và thông số, một bước undo\n"
+                           "Đang chọn Curve hoặc card: chỉ chia các cụm đó, không chọn gì thì mọi cụm",
+                command=split_layers)
     cmds.button(label="Tách khỏi Curve (thành card GS thường)", h=BTN_H,
                 annotation="Card giữ dáng, không chạy theo Curve và Guide nữa\n"
                            "Đang chọn Curve hoặc card: chỉ tách các card đó, không chọn gì thì mọi card",

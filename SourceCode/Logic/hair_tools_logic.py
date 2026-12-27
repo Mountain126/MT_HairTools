@@ -18,6 +18,8 @@ from SourceCode.Logic import guide_grab
 from SourceCode.Logic import guide_tool_settings
 from SourceCode.Logic import hair_generate
 from SourceCode.Logic import curve_duplicate
+from SourceCode.Logic import curve_groom
+from SourceCode.Logic import hair_fit
 if sys.version_info[0] < 3:
     reload(guide_display)
     reload(guide_tool)
@@ -25,6 +27,7 @@ if sys.version_info[0] < 3:
     reload(guide_tool_settings)
     reload(hair_generate)
     reload(curve_duplicate)
+    reload(curve_groom)
 else:
     __import__('importlib').reload(guide_display)
     __import__('importlib').reload(guide_tool)
@@ -32,6 +35,7 @@ else:
     __import__('importlib').reload(guide_tool_settings)
     __import__('importlib').reload(hair_generate)
     __import__('importlib').reload(curve_duplicate)
+    __import__('importlib').reload(curve_groom)
 
 # ==========================================
 # CÁC HÀM TOÁN HỌC & TIỆN ÍCH BỔ TRỢ
@@ -401,19 +405,11 @@ def clear_guides():
     om2.MGlobal.displayInfo(u"Đã xoá Guides.")
 
 def distribute_curves(iterations=15):
+    """Giãn đều gốc các Curve đang chọn trên Proxy, nhận mọi loại Curve (curve_groom.pick())."""
     proxy_shape = get_proxy_mesh()
     if not proxy_shape: return
     
-    raw_sel = cmds.ls(selection=True, long=True)
-    curves = []
-    for obj in raw_sel:
-        if cmds.nodeType(obj) == 'nurbsCurve':
-            p = cmds.listRelatives(obj, parent=True, fullPath=True)
-            if p: curves.append(p[0])
-        elif cmds.nodeType(obj) == 'transform':
-            if cmds.listRelatives(obj, shapes=True, type='nurbsCurve'): curves.append(obj)
-            
-    curves = list(set(curves))
+    curves = curve_groom.pick()
     num_curves = len(curves)
     if num_curves < 3: return cmds.warning(u"Hãy chọn ít nhất 3 curve để giãn cách.")
 
@@ -536,22 +532,32 @@ def distribute_curves(iterations=15):
                 cp, _ = mesh_fn.getClosestPoint(om2.MPoint(avg_p), om2.MSpace.kWorld)
                 roots[i] = om2.MPoint(cp)
 
-    for i, crv in enumerate(curves):
-        if not is_boundary[i]:
-            orig_pos = om2.MPoint(cmds.xform("{}.cv[0]".format(crv), q=True, ws=True, t=True))
-            delta = om2.MVector(roots[i]) - om2.MVector(orig_pos)
-            if delta.length() > 0.0001:
-                cmds.xform(crv, translation=(delta.x, delta.y, delta.z), relative=True, worldSpace=True)
-
-    cmds.select(curves)
+    cmds.undoInfo(openChunk=True, chunkName='MT_DistributeCurves')
+    try:
+        for i, crv in enumerate(curves):
+            if not is_boundary[i]:
+                orig_pos = om2.MPoint(cmds.xform("{}.cv[0]".format(crv), q=True, ws=True, t=True))
+                delta = om2.MVector(roots[i]) - om2.MVector(orig_pos)
+                if delta.length() > 0.0001:
+                    cmds.xform(crv, translation=(delta.x, delta.y, delta.z), relative=True, worldSpace=True)
+        cmds.select(curves)
+    finally:
+        cmds.undoInfo(closeChunk=True)
     om2.MGlobal.displayInfo(u"Đã phân bổ đồng đều các đường Curve")
 
 def randomize_curves(rot_intensity=0.5, move_radius=0.1):
+    """Xoay, dời ngẫu nhiên các Curve đang chọn, nhận mọi loại Curve. Cả lần chạy là một bước undo."""
+    cmds.undoInfo(openChunk=True, chunkName='MT_RandomizeCurves')
+    try:
+        _randomize_curves(rot_intensity, move_radius)
+    finally:
+        cmds.undoInfo(closeChunk=True)
+
+def _randomize_curves(rot_intensity, move_radius):
     proxy_shape = get_proxy_mesh()
     if not proxy_shape: return
     
-    raw_sel = cmds.ls(selection=True, long=True)
-    curves = list(set([cmds.listRelatives(c, p=True, f=True)[0] if cmds.nodeType(c)=='nurbsCurve' else c for c in raw_sel]))
+    curves = curve_groom.pick()
     if not curves: return cmds.warning(u"Hãy chọn Curves để Randomize.")
     
     mesh_fn = om2.MFnMesh(om2.MSelectionList().add(proxy_shape).getDagPath(0))
@@ -791,9 +797,10 @@ def rebind_generated_curves():
 def set_generate_setting(key, value):
     guide_display.set_setting(key, value)
 
-# Ô sóng, xoắn đang kéo: undo chunk đang mở, nơi đang đổi [(node, chỉ số Curve hoặc None)]
-# và mảng curveStyles của từng node (đọc một lần khi bắt đầu kéo)
-_STYLE_DRAG = {'chunk': False, 'targets': None, 'arrays': {}}
+# Ô sóng, xoắn đang kéo: undo chunk đang mở, nơi đang đổi của Curve Generate [(node, chỉ số Curve
+# hoặc None)], mảng curveStyles của từng node (đọc một lần khi bắt đầu kéo), lần kéo trên các Curve
+# còn lại (curve_groom.Session) và kết quả chia vùng chọn (curve_groom.targets())
+_STYLE_DRAG = {'chunk': False, 'targets': None, 'arrays': {}, 'session': None, 'picked': None}
 
 def _style_value(key, value):
     """Trả về (attr trên node, giá trị theo đơn vị của node) của một ô sóng, xoắn, clump.
@@ -806,12 +813,29 @@ def _style_value(key, value):
             return attr, (bool(value) if factor is None else float(value) * factor)
     raise KeyError(key)
 
-def _style_targets():
-    """Nơi cần đổi sóng, xoắn, clump: Curve Generate đang chọn, không chọn thì mọi Curve
-    Generate. Bỏ node của plugin cũ (chưa có đủ attr) và báo một lần."""
+def _begin_style(attr):
+    """Bắt đầu một lần kéo: tìm mọi Curve cần đổi (Guide, Curve thường, Curve Generate, Curve của
+    GS đang chọn). Không chọn Curve nào thì mọi Curve Generate trong scene."""
+    picked = curve_groom.targets()
+    _STYLE_DRAG['picked'] = picked
+    if picked['follow'] or not (picked['curves'] or picked['skipped']):
+        _STYLE_DRAG['targets'] = _style_targets(picked['follow'])
+    else:
+        _STYLE_DRAG['targets'] = []
+    _STYLE_DRAG['session'] = curve_groom.Session(picked['curves'], attr) if picked['curves'] else None
+    _STYLE_DRAG['arrays'] = {}
+
+def _open_style_chunk():
+    if not _STYLE_DRAG['chunk']:
+        cmds.undoInfo(openChunk=True, chunkName=hair_generate.STYLE_CHUNK)
+        _STYLE_DRAG['chunk'] = True
+
+def _style_targets(selected):
+    """Nơi cần đổi sóng, xoắn, clump của Curve Generate: selected, rỗng thì mọi Curve Generate.
+    Bỏ node của plugin cũ (chưa có đủ attr) và báo một lần."""
     targets = []
     old = 0
-    for node, indices in hair_generate.style_targets():
+    for node, indices in hair_generate.style_targets(selected):
         if hair_generate.has_curve_styles(node):
             targets.append((node, indices))
         else:
@@ -834,59 +858,81 @@ def curve_style_drag(key, value):
     """Đang kéo ô sóng, xoắn: đổi dáng ngay (chưa tăng số CV), gom cả lần kéo vào một undo."""
     attr, node_value = _style_value(key, value)
     if _STYLE_DRAG['targets'] is None:
-        _STYLE_DRAG['targets'] = _style_targets()
-        _STYLE_DRAG['arrays'] = {}
-    targets = _STYLE_DRAG['targets']
-    if not targets:
+        _begin_style(attr)
+    if not _STYLE_DRAG['targets'] and not _STYLE_DRAG['session']:
         return
-    if not _STYLE_DRAG['chunk']:
-        cmds.undoInfo(openChunk=True, chunkName=hair_generate.STYLE_CHUNK)
-        _STYLE_DRAG['chunk'] = True
-    _write_style_targets(targets, attr, node_value)
+    _open_style_chunk()
+    _write_style_targets(_STYLE_DRAG['targets'], attr, node_value)
+    if _STYLE_DRAG['session']:
+        _STYLE_DRAG['session'].apply(node_value)
 
 def curve_style_change(key, value):
     """Thả ô sóng, xoắn (hoặc gõ số, bấm ô tick): ghi lần cuối, tăng số CV cho đủ thể hiện
-    sóng rồi đóng undo. Chỉ đổi Curve Generate đang chọn, không chọn thì mọi Curve Generate;
-    không có Curve Generate nào thì chỉ lưu cho lần Generate sau."""
+    sóng rồi đóng undo. Đổi mọi loại Curve đang chọn, không chọn thì mọi Curve Generate."""
     attr, node_value = _style_value(key, value)
-    targets = _STYLE_DRAG['targets']
-    if targets is None:
-        targets = _style_targets()
-        _STYLE_DRAG['arrays'] = {}
-    _STYLE_DRAG['targets'] = None
-    raised = 0
+    result = {'raised': 0, 'short': 0, 'alone': 0}
     try:
-        if targets:
-            if not _STYLE_DRAG['chunk']:
-                cmds.undoInfo(openChunk=True, chunkName=hair_generate.STYLE_CHUNK)
-                _STYLE_DRAG['chunk'] = True
+        if _STYLE_DRAG['targets'] is None:
+            _begin_style(attr)
+        targets, session = _STYLE_DRAG['targets'], _STYLE_DRAG['session']
+        picked = _STYLE_DRAG['picked']
+        if targets or session:
+            _open_style_chunk()
             selection = cmds.ls(selection=True, long=True) or []
+            if session:
+                result = session.finish(node_value)
             _write_style_targets(targets, attr, node_value)
             for node, indices in targets:
                 if cmds.objExists(node):
-                    raised += hair_generate.ensure_style_samples(node, indices)
-            if raised:
+                    result['raised'] += hair_generate.ensure_style_samples(node, indices)
+            if result['raised']:
                 # Đổi số CV có thể làm mất CV đang chọn: chọn lại như cũ nếu được
                 guide_tool._restore_selection(selection, [])
     finally:
-        _STYLE_DRAG['arrays'] = {}
+        _STYLE_DRAG.update(targets=None, arrays={}, session=None, picked=None)
         if _STYLE_DRAG['chunk']:
             _STYLE_DRAG['chunk'] = False
             cmds.undoInfo(closeChunk=True)
-    if raised:
-        om2.MGlobal.displayInfo(u"Tăng số CV của {} Curve để thể hiện đủ sóng, xoắn.".format(raised))
+    _report_style(key, picked, bool(targets or session), result)
+
+def _report_style(key, picked, touched, result):
+    """Báo kết quả sau khi thả ô: số Curve được tăng CV và những Curve không đổi được, kèm lý do."""
+    if result['raised']:
+        om2.MGlobal.displayInfo(u"Tăng số CV của {} Curve để thể hiện đủ sóng, xoắn.".format(result['raised']))
+    notes = []
+    if picked['skipped']:
+        notes.append(u"bỏ qua {}".format(hair_fit.skipped_text(picked['skipped'])))
+    if picked['drivers']:
+        notes.append(u"giữ nguyên {} Guide vì Curve Generate đang chọn cùng đã bám Guide đó (muốn đổi "
+                     u"Guide thì chỉ chọn Guide)".format(len(picked['drivers'])))
+    if result['short']:
+        notes.append(u"{} Curve có history hoặc là Bezier nên không tự tăng số CV, sóng có thể bị gãy "
+                     u"(Delete History rồi kéo lại)".format(result['short']))
+    if result['alone']:
+        notes.append(u"{} Curve chưa chụm được: Clump cần Guide trong scene, hoặc chọn từ 2 Curve "
+                     u"(2 Guide) trở lên".format(result['alone']))
+    if not touched and not notes and key not in hair_generate.STYLE_SAVED_KEYS:
+        notes.append(u"hãy chọn Curve cần chỉnh (Guide, Curve thường, Curve của GS), scene chưa có "
+                     u"Curve Generate")
+    if notes:
+        cmds.warning(u"Groom Modifiers: {}.".format(u"; ".join(notes)))
 
 def curve_style_values():
-    """{khoá thiết lập: giá trị} để hiện lên các ô sóng, xoắn, clump: của Curve Generate chọn
-    đầu tiên (chọn group thì thông số chung của lần Generate đó). Không chọn thì thông số
-    chung của lần Generate mới nhất trong scene, chưa có thì giá trị mặc định (0)."""
-    link = hair_generate.first_selected_follow_curve()
+    """{khoá thiết lập: giá trị} để hiện lên các ô sóng, xoắn, clump: của Curve chọn đầu tiên, loại
+    nào cũng được (chọn group Curve Generate thì thông số chung của lần Generate đó). Không chọn thì
+    thông số chung của lần Generate mới nhất trong scene, chưa có thì giá trị mặc định (0)."""
+    first = curve_groom.first_selected()
     values = None
-    if link:
-        node, index = link
-        if index is not None and not hair_generate.has_curve_styles(node):
-            index = None
-        values = hair_generate.settings_from_node(node, index)
+    if first:
+        shape, group = first
+        link = hair_generate._follow_link(shape)
+        if link:
+            node, index = link
+            if group or not hair_generate.has_curve_styles(node):
+                index = None
+            values = hair_generate.settings_from_node(node, index)
+        else:
+            values = curve_groom.settings(hair_fit._transform(shape))
     else:
         nodes = [n for n in cmds.ls(type=hair_generate.FOLLOW_NODE) or []
                  if hair_generate.has_style_attrs(n)]
@@ -987,14 +1033,6 @@ def _transport_frames(points, normal):
         vs.append((tangents[k] ^ u).normal())
     return tangents, us, vs
 
-def _driven_by_follow_node(transform):
-    """Curve Generate (shape nhận curve từ node mtHairFollow): đã bám Guide sẵn."""
-    for shape in cmds.listRelatives(transform, shapes=True, type='nurbsCurve', fullPath=True) or []:
-        if cmds.listConnections(shape + '.create', source=True, destination=False,
-                                type=hair_generate.FOLLOW_NODE):
-            return True
-    return False
-
 def _deform_keep_detail(pts, target_mat, target_Y, guide_dists, weights, preserve_len):
     """Uốn hướng chính của curve theo dáng Guide, giữ sóng, xoắn của curve.
 
@@ -1010,7 +1048,7 @@ def _deform_keep_detail(pts, target_mat, target_Y, guide_dists, weights, preserv
         vec = om2.MVector(0, 0, 0)
         for (d, gd), w in zip(guide_dists, weights):
             param = gd['fn'].findParamFromLength(gd['fn'].length() * t)
-            vec += om2.MVector(gd['fn'].getPointAtParam(param, om2.MSpace.kWorld) * gd['inv_mat']) * w
+            vec += om2.MVector(gd['fn'].getPointAtParam(param) * gd['inv_mat']) * w
         local.append(vec)
     scale = 1.0
     if preserve_len:
@@ -1066,54 +1104,69 @@ def _rotate_to_direction(cvs, pt0, target_X, target_Y, min_lift):
             p = pt0 + (pts[i] - pt0).rotateBy(lift_quat)
             cmds.xform(cvs[i], ws=True, t=(p.x, p.y, p.z))
 
+def _guide_frames(mesh_fn, guides):
+    """Dáng và hệ trục gốc của từng Guide. Dáng là bản chép theo toạ độ thế giới, nên Guide đang
+    được căn cùng lúc không làm lệch các Curve căn sau nó."""
+    result = []
+    for guide in guides:
+        shape = guide_display.curve_shape(guide)
+        if not shape: continue
+        fn = om2.MFnNurbsCurve(om2.MSelectionList().add(shape).getDagPath(0))
+        data = om2.MFnNurbsCurveData().create()
+        g_fn = om2.MFnNurbsCurve()
+        g_fn.create(fn.cvPositions(om2.MSpace.kWorld), fn.knots(), fn.degree, fn.form, False, False, data)
+        if g_fn.length() < 1e-6: continue
+        pt0 = g_fn.getPointAtParam(g_fn.findParamFromLength(0.0))
+        tip = g_fn.getPointAtParam(g_fn.findParamFromLength(g_fn.length()))
+        normal, _ = mesh_fn.getClosestNormal(pt0, om2.MSpace.kWorld)
+        Y_axis = normal.normal()
+        X_axis = get_safe_orthogonal((om2.MVector(tip) - om2.MVector(pt0)).normal(), Y_axis)
+        Z_axis = (X_axis ^ Y_axis).normal()
+        g_matrix = om2.MMatrix([X_axis.x, X_axis.y, X_axis.z, 0.0, Y_axis.x, Y_axis.y, Y_axis.z, 0.0, Z_axis.x, Z_axis.y, Z_axis.z, 0.0, pt0.x, pt0.y, pt0.z, 1.0])
+        # Phải giữ data cùng fn, data bị thu hồi thì curve hỏng
+        result.append({'node': guide, 'fn': g_fn, 'data': data, 'pt0': pt0, 'tangent': X_axis, 'inv_mat': g_matrix.inverse()})
+    return result
+
 def align_and_deform_curves(match_shape=True, preserve_len=False, blend=2.0, min_lift=15.0):
-    """Định hướng lại các Curve đang chọn theo các Guide gần gốc nhất.
+    """Định hướng lại các Curve đang chọn theo các Guide gần gốc nhất, nhận mọi loại Curve.
 
     match_shape: uốn hướng chính của Curve theo dáng Guide, giữ sóng, xoắn của Curve
     (_deform_keep_detail); tắt thì chỉ xoay cả Curve quanh gốc (_rotate_to_direction).
     preserve_len: trục mới dài bằng trục cũ thay vì dài theo Guide.
-    Curve Generate bị bỏ qua (đã bám Guide qua node mtHairFollow). Cả lần chạy là một bước undo.
+    Curve Generate vẫn bám Guide, phần căn thêm được lưu như chỉnh tay. Guide đang chọn thì căn theo
+    các Guide không chọn, chọn hết mọi Guide thì mỗi Guide căn theo các Guide còn lại.
+    Cả lần chạy là một bước undo.
     """
-    raw_sel = cmds.ls(selection=True, long=True)
-    if not raw_sel: return cmds.warning(u"Không có curve mục tiêu nào được chọn.")
-
-    curves = []
-    all_nodes = cmds.listRelatives(raw_sel, allDescendents=True, fullPath=True) or []
-    all_nodes.extend(raw_sel)
-    for obj in all_nodes:
-        if cmds.nodeType(obj) == 'nurbsCurve':
-            parent = cmds.listRelatives(obj, parent=True, fullPath=True)[0]
-            if not cmds.attributeQuery("isHairFlowGuide", node=parent, exists=True): curves.append(parent)
-    curves = list(set(curves))
-    skipped = [c for c in curves if _driven_by_follow_node(c)]
-    curves = [c for c in curves if c not in skipped]
+    curves = curve_groom.pick()
+    if not curves: return cmds.warning(u"Không có curve mục tiêu nào được chọn.")
+    skipped = {}
+    for crv in curves:
+        reason = hair_fit._blocked(crv)
+        if reason: skipped.setdefault(reason, []).append(crv)
     if skipped:
-        cmds.warning(u"Bỏ qua {} Curve Generate: các Curve này đã bám Guide sẵn (dùng Rebind nếu cần "
-                     u"gắn lại với Guide).".format(len(skipped)))
+        cmds.warning(u"Bỏ qua {}.".format(hair_fit.skipped_text(skipped)))
+        curves = [c for c in curves if not any(c in nodes for nodes in skipped.values())]
     if not curves: return
 
     proxy_shape = get_proxy_mesh()
     if not proxy_shape: return
     mesh_fn = om2.MFnMesh(om2.MSelectionList().add(proxy_shape).getDagPath(0))
 
-    guides = cmds.ls('*.isHairFlowGuide', objectsOnly=True)
+    guides = guide_display.all_guides()
     if not guides: return cmds.warning(u"Chưa có Guide nào được thiết lập!")
-
-    guide_data = []
-    for g in guides:
-        g_fn = om2.MFnNurbsCurve(om2.MSelectionList().add(cmds.listRelatives(g, shapes=True, fullPath=True)[0]).getDagPath(0))
-        p_start, p_end = g_fn.findParamFromLength(0.0), g_fn.findParamFromLength(g_fn.length())
-        pt0 = g_fn.getPointAtParam(p_start, om2.MSpace.kWorld)
-        normal, _ = mesh_fn.getClosestNormal(pt0, om2.MSpace.kWorld)
-        Y_axis = normal.normal()
-        X_axis = get_safe_orthogonal((om2.MVector(g_fn.getPointAtParam(p_end, om2.MSpace.kWorld)) - om2.MVector(pt0)).normal(), Y_axis)
-        Z_axis = (X_axis ^ Y_axis).normal()
-        g_matrix = om2.MMatrix([X_axis.x, X_axis.y, X_axis.z, 0.0, Y_axis.x, Y_axis.y, Y_axis.z, 0.0, Z_axis.x, Z_axis.y, Z_axis.z, 0.0, pt0.x, pt0.y, pt0.z, 1.0])
-        guide_data.append({'fn': g_fn, 'pt0': pt0, 'tangent': X_axis, 'inv_mat': g_matrix.inverse()})
+    guide_data = _guide_frames(mesh_fn, [g for g in guides if g not in curves] or guides)
+    curves = [c for c in curves if any(gd['node'] != c for gd in guide_data)]
+    if not curves: return cmds.warning(u"Không còn Guide nào khác để căn theo.")
+    # Guide trước: Curve Generate đổi theo Guide rồi mới tính phần căn thêm của nó
+    curves.sort(key=lambda c: not guide_display.guide_transform(c))
 
     cmds.undoInfo(openChunk=True, chunkName=ALIGN_CHUNK)
     try:
-        try: cmds.makeIdentity(curves, apply=True, t=1, r=1, s=1, n=0)
+        # Curve có history không Freeze được, và cũng không cần: CV đọc, ghi theo toạ độ thế giới
+        free = [c for c in curves if not guide_display.guide_transform(c)
+                and not guide_tool._history_source(guide_display.curve_shape(c))]
+        try:
+            if free: cmds.makeIdentity(free, apply=True, t=1, r=1, s=1, n=0)
         except Exception: pass
         for crv in curves:
             cvs = cmds.ls("{}.cv[*]".format(crv), flatten=True)
@@ -1123,7 +1176,7 @@ def align_and_deform_curves(match_shape=True, preserve_len=False, blend=2.0, min
             normal, _ = mesh_fn.getClosestNormal(pt0, om2.MSpace.kWorld)
             target_Y = normal.normal()
 
-            guide_dists = sorted([(pt0.distanceTo(gd['pt0']), gd) for gd in guide_data], key=lambda x: x[0])[:3]
+            guide_dists = sorted([(pt0.distanceTo(gd['pt0']), gd) for gd in guide_data if gd['node'] != crv], key=lambda x: x[0])[:3]
             raw_weights = [1.0 / (math.pow(d, blend) + 1e-5) for d, _ in guide_dists]
             total_w = sum(raw_weights)
             weights = [w / total_w for w in raw_weights]

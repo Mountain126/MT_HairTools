@@ -410,7 +410,7 @@ def show_ui():
                       changeCommand=lambda v: logic.rebuild_guides_change(v))
     cmds.rowColumnLayout(numberOfColumns=2, columnWidth=[(1, btn_W), (2, btn_W)], columnSpacing=[(2, 6)])
     cmds.button(label="Grab", h=btn_H,
-                annotation="Uốn dáng Guide hoặc Curve bằng brush (giống Grab của Sculpt)\nPhím tắt mặc định: Alt + 2\n" + ("Không chọn gì: uốn Guide - Đang chọn: chỉ uốn các curve đang chọn (Guide lẫn Curve thường)\n" if not logic.guide_mode_enabled() else "Guide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường (Curve Generate, Curve vẽ tay)\nĐổi Guide Mode ngay trong lúc đang Grab, không cần thoát tool\n") + "Kéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc giữ nguyên trên Proxy\nShift + kéo chuột trái: dàn CV cách đều, Smooth % lớn hơn 0 thì làm mượt dáng\nShift + kéo chuột giữa lên, xuống: tăng, giảm Smooth %\nĐang chọn Guide (Curve) thì chỉ tác động các curve đó\nCtrl + kéo: bỏ chọn curve quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời curve trên bề mặt Proxy, gốc luôn bám bề mặt\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
+                annotation="Uốn dáng Guide hoặc Curve bằng brush (giống Grab của Sculpt)\nPhím tắt mặc định: Alt + 2\n" + ("Không chọn gì: uốn Guide - Đang chọn: chỉ uốn các curve đang chọn (Guide lẫn Curve thường)\n" if not logic.guide_mode_enabled() else "Guide Mode ON: uốn Guide - Guide Mode OFF: uốn Curve thường (Curve Generate, Curve vẽ tay)\nĐổi Guide Mode ngay trong lúc đang Grab, không cần thoát tool\n") + "Kéo chuột trái: CV trong vòng brush đi theo con trỏ, gốc giữ nguyên trên Proxy\nShift + kéo chuột trái: dàn CV cách đều, Smooth % lớn hơn 0 thì làm mượt dáng\nShift + kéo chuột giữa lên, xuống: tăng, giảm Smooth %\nĐang chọn Guide (Curve) thì chỉ tác động các curve đó\nCtrl + kéo: bỏ chọn curve quét qua - Ctrl + Shift + kéo: chọn thêm\nKéo chuột giữa: dời curve trên bề mặt Proxy, gốc luôn bám bề mặt\nCtrl + kéo chuột giữa: chỉ dời gốc trên Proxy, phần còn lại đứng yên\nGiữ B + kéo chuột trái sang ngang: đổi cỡ brush\nQ: thoát",
                 command=lambda _: grab_guide())
     if logic.guide_mode_enabled():
         guide_mode_btn = cmds.button('mt_guide_mode_btn', label="Guide Mode: ON", h=btn_H,
@@ -432,7 +432,7 @@ def show_ui():
                         dragCommand=lambda v: logic.change_grab_radius(v),
                         changeCommand=lambda v: logic.change_grab_radius(v))
     cmds.floatSliderGrp('mt_grab_select_radius', label='Select Radius  ', field=True, minValue=5.0, maxValue=200.0, fieldMinValue=5.0, fieldMaxValue=1000.0, precision=0, value=logic.get_guide_display_setting('grabSelectRadius'), columnWidth3=(85, 45, 150),
-                        annotation="Bán kính vòng brush khi giữ Ctrl (bỏ chọn Guide) hoặc Ctrl + Shift (chọn thêm Guide), tính bằng pixel\nKhi đang Grab: giữ Ctrl + B rồi kéo chuột trái sang ngang để đổi nhanh",
+                        annotation="Bán kính vòng brush khi giữ Ctrl (bỏ chọn Guide) hoặc Ctrl + Shift (chọn thêm Guide), tính bằng pixel\nCtrl + kéo chuột giữa (chỉ dời gốc) cũng dùng cỡ này\nKhi đang Grab: giữ Ctrl + B rồi kéo chuột trái sang ngang để đổi nhanh",
                         dragCommand=lambda v: logic.change_grab_select_radius(v),
                         changeCommand=lambda v: logic.change_grab_select_radius(v))
     cmds.floatSliderGrp('mt_grab_smooth', label='Smooth %       ', field=True, minValue=0.0, maxValue=100.0, precision=0, value=logic.get_guide_display_setting('grabSmooth'), columnWidth3=(85, 45, 150),

@@ -33,6 +33,10 @@
 - Kéo chuột giữa: dời cả Guide trượt trên bề mặt Proxy (các Guide chạm vòng brush,
   trong phạm vi đang chọn). Gốc luôn bám bề mặt, dáng Guide xoay theo pháp tuyến
   mới như khi dời Guide bằng Create Guide.
+- Ctrl + kéo chuột giữa: chỉ dời điểm gốc (cv[0]) trượt trên bề mặt Proxy, các CV còn
+  lại đứng yên. Dùng cỡ vòng của bút quét chọn vì đó là vòng đang hiện khi giữ Ctrl.
+  Có gốc nằm trong vòng thì chỉ dời các gốc đó, không có thì dời gốc của các Guide
+  chạm vòng.
 - Giữ phím B rồi kéo chuột trái sang ngang (như bút Sculpt của Maya): đổi cỡ brush.
   Bút quét chọn (Ctrl, Ctrl + Shift) có cỡ riêng: giữ Ctrl + B rồi kéo chuột trái.
 - Mỗi lần kéo là một bước undo. Q (hoặc chọn tool khác): thoát.
@@ -1017,7 +1021,7 @@ def _drag_sweep(view, mx, my):
 
 
 # ---------------------------------------------------------------------------
-# Chuột giữa: dời Guide trượt trên bề mặt Proxy
+# Chuột giữa: dời Guide (giữ Ctrl: chỉ điểm gốc) trượt trên bề mặt Proxy
 # ---------------------------------------------------------------------------
 
 def _surface_point(mesh_fn, src, direction, plane_point, plane_normal):
@@ -1036,17 +1040,36 @@ def _surface_point(mesh_fn, src, direction, plane_point, plane_normal):
         return None
 
 
-def _begin_move(view, src, direction, mx, my):
+def _roots_in_brush(strands, view, mx, my, radius, mesh_fn):
+    """Các Guide có điểm gốc nằm trong vòng brush và không bị Proxy che."""
+    visible = _visibility_test(mesh_fn, om2.MFnCamera(view.getCamera()))
+    result = []
+    for strand in strands:
+        x, y, on_screen = strand['entry']['screen'][0]
+        if on_screen and (x - mx) ** 2 + (y - my) ** 2 < radius * radius \
+                and visible(strand['orig'][0]):
+            result.append(strand)
+    return result
+
+
+def _begin_move(view, src, direction, mx, my, root_only=False):
     """Bấm chuột giữa: lấy các Guide chạm vòng brush (trong phạm vi đang chọn), chụp
-    dáng của từng Guide so với gốc. Cả lần kéo là 1 bước undo."""
+    dáng của từng Guide so với gốc. Cả lần kéo là 1 bước undo.
+
+    root_only (giữ Ctrl): chỉ dời điểm gốc, các CV khác đứng yên. Brush thường chạm cả
+    những Guide chỉ đi ngang qua, nên ưu tiên các Guide có gốc nằm trong vòng.
+    """
     mesh_fn = guide_tool._get_mesh_fn(_grab.get('get_proxy_mesh'))
     if mesh_fn is None:
         return
-    radius = get_radius()
+    # Giữ Ctrl thì vòng đang hiện là vòng của bút quét chọn: dùng đúng cỡ đó
+    radius = get_radius(select=root_only)
     guide_display.show_brush(_camera_name(view), mx, my, radius, view,
                              color=guide_display.MOVE_BRUSH_COLOR)
     strands, _ = _collect_strands(view, mx, my, radius, mesh_fn,
                                   only=_brush_scope(), touch_root=True)
+    if root_only:
+        strands = _roots_in_brush(strands, view, mx, my, radius, mesh_fn) or strands
     if not strands:
         return
     cam_fn = om2.MFnCamera(view.getCamera())
@@ -1062,10 +1085,13 @@ def _begin_move(view, src, direction, mx, my):
             normal = -plane_normal
         strand['root'] = root
         strand['normal'] = normal
-        strand['offsets'] = [p - root for p in strand['orig']]
+        # Các CV sẽ dời, tính từ gốc
+        moving = strand['orig'][:1] if root_only else strand['orig']
+        strand['offsets'] = [p - root for p in moving]
     collide_fn, offset = _collide_setup(mesh_fn)
     _grab.update({
         'mode': 'move',
+        'root_only': root_only,
         'strands': strands,
         'proxy_fn': mesh_fn,
         'mesh_fn': collide_fn,
@@ -1074,13 +1100,14 @@ def _begin_move(view, src, direction, mx, my):
         'plane_normal': plane_normal,
     })
     guide_display.set_preview([s['guide'] for s in strands])
-    cmds.undoInfo(openChunk=True, chunkName='MT_MoveGuide')
+    cmds.undoInfo(openChunk=True, chunkName='MT_MoveRoot' if root_only else 'MT_MoveGuide')
     _grab['chunk_open'] = True
 
 
 def _move_strand(strand, step, mesh_fn, collide_fn, offset):
     """Dời gốc Guide thêm một đoạn step rồi đưa gốc về điểm gần nhất trên Proxy; dáng
-    Guide xoay từ pháp tuyến lúc bấm sang pháp tuyến ở chỗ mới. Trả về vị trí CV mới."""
+    Guide xoay từ pháp tuyến lúc bấm sang pháp tuyến ở chỗ mới. Trả về vị trí mới của
+    các CV có trong strand['offsets'] (chỉ dời gốc thì chỉ có cv[0])."""
     target = strand['root'] + step
     try:
         closest, normal, _ = mesh_fn.getClosestPointAndNormal(target, om2.MSpace.kWorld)
@@ -1100,8 +1127,8 @@ def _move_strand(strand, step, mesh_fn, collide_fn, offset):
 
 
 def _drag_move(view, src, direction, mx, my):
-    guide_display.show_brush(_camera_name(view), mx, my, get_radius(), view,
-                             color=guide_display.MOVE_BRUSH_COLOR)
+    guide_display.show_brush(_camera_name(view), mx, my, get_radius(select=_grab['root_only']),
+                             view, color=guide_display.MOVE_BRUSH_COLOR)
     mesh_fn = _grab['proxy_fn']
     current = _surface_point(mesh_fn, src, direction, _grab['last'], _grab['plane_normal'])
     if current is None:
@@ -1243,12 +1270,14 @@ def _action_label(action):
 
 def _press(button, view, src, direction, mx, my, action='grab'):
     """Giữ B + chuột trái (như bút Sculpt của Maya): đổi cỡ brush. Chuột giữa: dời
-    Guide trên bề mặt Proxy; Shift + chuột giữa: đổi mức smooth. Chuột trái: kéo Guide;
-    Shift: relax, smooth CV; Ctrl: bỏ chọn; Ctrl + Shift: chọn thêm."""
+    Guide trên bề mặt Proxy; Ctrl + chuột giữa: chỉ dời điểm gốc; Shift + chuột giữa: đổi
+    mức smooth. Chuột trái: kéo Guide; Shift: relax, smooth CV; Ctrl: bỏ chọn; Ctrl +
+    Shift: chọn thêm."""
     if button == 2 and action == 'relax':
         _begin_smooth_drag(view, mx, my)
     elif button == 2:
-        _begin_move(view, src, direction, mx, my)
+        # 'deselect' là đang giữ riêng Ctrl
+        _begin_move(view, src, direction, mx, my, root_only=action == 'deselect')
     elif button == 1 and _grab.get('resize_key'):
         _begin_resize(view, mx, my, action)
     elif button != 1:
@@ -1565,6 +1594,7 @@ def show_target_message():
                 assistMessage=("Grab: không chọn gì thì uốn Guide, đang chọn thì uốn đúng các curve đang chọn "
                                "(Guide hay Curve) - Shift + kéo: relax, smooth - Shift + chuột giữa kéo lên xuống: mức smooth - Ctrl + kéo: bỏ chọn - "
                                "Ctrl + Shift + kéo: chọn thêm - chuột giữa: dời trên Proxy - "
+                               "Ctrl + chuột giữa: chỉ dời gốc - "
                                "giữ B + kéo ngang: cỡ brush (Ctrl + B: cỡ bút chọn) - Q để thoát"),
                 position='topCenter',
                 fade=True,
@@ -1577,7 +1607,8 @@ def show_target_message():
             assistMessage=("Grab: đang uốn {0} (Guide Mode {1}) - kéo chuột trái: uốn {0} (đang chọn thì chỉ uốn {0} đó) - "
                            "Shift + kéo: relax, smooth - Shift + chuột giữa kéo lên xuống: mức smooth - "
                            "Ctrl + kéo: bỏ chọn - Ctrl + Shift + kéo: chọn thêm - "
-                           "chuột giữa: dời {0} trên Proxy - giữ B + kéo ngang: cỡ brush (Ctrl + B: cỡ bút chọn) - "
+                           "chuột giữa: dời {0} trên Proxy - Ctrl + chuột giữa: chỉ dời gốc - "
+                           "giữ B + kéo ngang: cỡ brush (Ctrl + B: cỡ bút chọn) - "
                            "Q để thoát").format(label, 'OFF' if curve_mode() else 'ON'),
             position='topCenter',
             fade=True,

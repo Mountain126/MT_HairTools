@@ -178,7 +178,7 @@ def _build_grab():
                         minValue=5.0, maxValue=200.0, fieldMinValue=5.0, fieldMaxValue=1000.0,
                         precision=0, value=guide_grab.get_radius(select=True),
                         columnWidth3=(LABEL_WIDTH, 45, 150), columnAlign3=('right', 'left', 'left'),
-                        annotation="Bán kính bút quét chọn khi giữ Ctrl / Ctrl + Shift (pixel)\nGiữ Ctrl + B + kéo chuột trái sang ngang để đổi nhanh",
+                        annotation="Bán kính bút quét chọn khi giữ Ctrl / Ctrl + Shift (pixel)\nCtrl + kéo chuột giữa (chỉ dời gốc) cũng dùng cỡ này\nGiữ Ctrl + B + kéo chuột trái sang ngang để đổi nhanh",
                         dragCommand=lambda v: logic.change_grab_select_radius(v, 'mt_ts_select_radius'),
                         changeCommand=lambda v: logic.change_grab_select_radius(v, 'mt_ts_select_radius'))
 
@@ -208,6 +208,7 @@ def _build_grab():
         "Ctrl + kéo: bỏ chọn Guide quét qua",
         "Ctrl + Shift + kéo: chọn thêm Guide quét qua",
         "Kéo chuột giữa: dời Guide trên bề mặt Proxy, gốc luôn bám bề mặt",
+        "Ctrl + kéo chuột giữa: chỉ dời gốc trên Proxy, phần còn lại đứng yên",
         "B + kéo ngang: cỡ bút kéo - Ctrl + B + kéo ngang: cỡ bút chọn",
         "Q: thoát",
     ])

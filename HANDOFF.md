@@ -10,7 +10,7 @@ Nâng cấp MT_HairTools (hair card cho Maya, máy người dùng chạy 2023, c
 
 Phiên gần nhất: script đóng gói và bộ cài chỉ chép file cần thiết. Trước đó: bút Grab, Ctrl + chuột giữa chỉ dời điểm gốc. Groom Modifiers cho mọi loại Curve, Card Layers.
 
-## Thay đổi gần nhất (đã commit và push 2026-12-27, chưa gộp vào `main`)
+## Thay đổi gần nhất (đã gộp vào `main` 2026-12-27)
 
 Năm việc người dùng yêu cầu ngày 2026-12-26, đã thử xong. Việc 1 tới 4 ở một commit, việc 5 ở commit riêng ngay sau:
 
@@ -35,7 +35,7 @@ Năm việc người dùng yêu cầu ngày 2026-12-26, đã thử xong. Việc 
 | `SourceCode/Logic/guide_tool_settings.py` | Dòng hướng dẫn, tooltip Select Radius |
 | `HANDOFF.md` | Viết lại |
 
-## Đóng gói và bộ cài (đã commit và push 2026-12-27)
+## Đóng gói và bộ cài (đã gộp vào `main` 2026-12-27)
 
 - `Tools/MakePackage/make_package.py`: chạy bằng Python thường, tạo `dist/MT_HairTools_<ngày>.zip` (43 file). `dist/` đã có trong `.gitignore`.
 - Danh sách mục cần chép chỉ ghi ở `COPY_ITEMS`, `COPY_IGNORE` trong `install_MT_HairTools.py`, script đóng gói đọc lại từ đó. Thêm thư mục mới mà tool cần thì phải thêm vào `COPY_ITEMS`.
@@ -114,7 +114,6 @@ Năm việc người dùng yêu cầu ngày 2026-12-26, đã thử xong. Việc 
 
 ## Việc chưa xong
 
-- Chưa gộp nhánh vào `main`, chờ người dùng bảo.
 - Người dùng chưa thử bằng chuột thật: Ctrl + chuột giữa của Grab, Groom Modifiers cho mọi loại Curve, Card Layers bản mới, Smooth % của Grab (lần trước báo rung, đã sửa), Fit To Hair Block, Wave & Curl, Clump, Align To Guides, Rebind, ô CVs, Display.
 - Chưa thử: Ctrl + click nút layer và Shift + click Extract All trên cửa sổ GS; giao diện Card Layers bản mới trên Maya 2024; chạy thật trên Python 2.7 và Maya 2025 trở lên (mới kiểm tra cú pháp 2.7).
 
@@ -145,7 +144,7 @@ Năm việc người dùng yêu cầu ngày 2026-12-26, đã thử xong. Việc 
 
 ## Bước tiếp theo
 
-1. Hỏi người dùng đã thử Groom Modifiers, Card Layers và Ctrl + chuột giữa của Grab chưa, có gộp vào `main` không.
+1. Hỏi người dùng đã thử Groom Modifiers, Card Layers và Ctrl + chuột giữa của Grab chưa, sửa theo phản hồi.
 2. Nhắc người dùng: scene đã có card tạo kiểu cũ thì bấm "Chia lại GS layer theo mẫu" trước khi tạo thêm.
 3. Khi Card Layers đã ổn, hỏi có bỏ hẳn code card cũ (`hair_card.py`, plugin `MT_HairCard`) và script thử `Tools/GSCardLayersTest/` không.
 4. Sửa Grab Smooth %, Fit To Hair Block theo phản hồi khi người dùng thử.
@@ -153,7 +152,7 @@ Năm việc người dùng yêu cầu ngày 2026-12-26, đã thử xong. Việc 
 
 ## Git
 
-- `main` ở `279642a`. `claude/project-thread-z3hfbg` đi trước `main` 3 commit, đã push. `dev_guide` ở `c0cbb20`, là mốc quay lại trước Fit To Hair Block.
+- `main` và `claude/project-thread-z3hfbg` cùng ở một commit, đã push 2026-12-27. `279642a` là mốc quay lại trước Groom Modifiers cho mọi loại Curve. `dev_guide` ở `c0cbb20`, là mốc quay lại trước Fit To Hair Block.
 - `stash@{0}` là bản HANDOFF rút gọn của `dev_guide`, pop ra sẽ xung đột với file này.
 - Commit không thêm dòng Co-Authored-By. Không commit `SceneTest/` và `backup_before_restart_20261217_220151/`.
 - File code dùng CRLF: xem thay đổi bằng `git diff --ignore-cr-at-eol`. Sửa bằng script thì đọc `newline=''`, đổi về `\n`, ghi lại `\r\n`, và kiểm tra `count(chuỗi) == 1` trước khi thay.

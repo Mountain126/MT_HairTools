@@ -31,9 +31,15 @@ REPLACE_ANNOTATION = "MT Replace Mesh Tool"
 
 HOTKEY_SET_NAME = "MT_HairTools_Hotkeys"
 
-# Các thư mục và file không chép sang bản cài
-COPY_IGNORE = ('__pycache__', '*.pyc', '.git', '.github', '.vscode', '.claude',
-               'backup_before_restart_*')
+# Những mục tool cần để chạy: bộ cài chỉ chép đúng các mục này, thứ khác trong thư mục
+# (scene thử, ghi chú, công cụ cho người viết code...) thì bỏ qua. Tools/MakePackage đọc
+# hai danh sách này để đóng gói file zip, nên chỉ ghi chuỗi thường, không ghi biểu thức.
+COPY_ITEMS = ('__init__.py', 'launcher.py', 'install_MT_HairTools.py', 'README.md',
+              'icons', 'SourceCode')
+# File rác nằm bên trong các mục trên
+COPY_IGNORE = ('__pycache__', '*.pyc', 'desktop.ini', 'Thumbs.db')
+# Thiếu một trong các mục này thì tool không chạy được
+REQUIRED_ITEMS = ('__init__.py', 'launcher.py', 'SourceCode')
 
 
 def onMayaDroppedPythonFile(*args, **kwargs):
@@ -68,6 +74,14 @@ def show_error(message):
 # Chép tool vào thư mục scripts
 # ---------------------------------------------------------------------------
 
+def ignore_extra(folder, names):
+    """Hàm ignore cho shutil.copytree: các mục không thuộc tool và file rác."""
+    ignored = set(shutil.ignore_patterns(*COPY_IGNORE)(folder, names))
+    if same_path(folder, SOURCE_DIR):
+        ignored.update(name for name in names if name not in COPY_ITEMS)
+    return ignored
+
+
 def copy_tool():
     """Chép tool vào thư mục scripts của Maya đang chạy.
 
@@ -80,6 +94,15 @@ def copy_tool():
     # Tool đã nằm đúng chỗ (đang chạy file cài ngay trong scripts): không chép
     if same_path(SOURCE_DIR, target):
         return target, None
+
+    # File cài bị tách khỏi thư mục tool: dừng trước khi đụng tới bản đang có
+    missing = [name for name in REQUIRED_ITEMS
+               if not os.path.exists(os.path.join(SOURCE_DIR, name))]
+    if missing:
+        show_error(u"Không tìm thấy {0} trong thư mục:\n{1}\n\n"
+                   u"Hãy giải nén cả thư mục tool rồi kéo file cài từ trong thư mục đó."
+                   .format(", ".join(missing), SOURCE_DIR))
+        return None, None
 
     if not os.path.isdir(script_dir):
         try:
@@ -101,7 +124,7 @@ def copy_tool():
             return None, None
 
     try:
-        shutil.copytree(SOURCE_DIR, target, ignore=shutil.ignore_patterns(*COPY_IGNORE))
+        shutil.copytree(SOURCE_DIR, target, ignore=ignore_extra)
     except (OSError, shutil.Error) as e:
         show_error(u"Không chép được tool tới:\n{0}\n\n{1}".format(target, e))
         return None, None

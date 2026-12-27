@@ -8,7 +8,7 @@ Bản này đã rút gọn. Bản đầy đủ trước đó (số đo chi tiế
 
 Nâng cấp MT_HairTools (hair card cho Maya, máy người dùng chạy 2023, có cả 2024): cắm và chỉnh Guide, sinh Curve theo Mask bám Guide, căn Curve theo khối tóc mẫu, rồi tạo card nhiều lớp bằng card của GS CurveTools v2.
 
-Phiên gần nhất: bút Grab, Ctrl + chuột giữa chỉ dời điểm gốc. Trước đó: Groom Modifiers cho mọi loại Curve, Card Layers.
+Phiên gần nhất: script đóng gói và bộ cài chỉ chép file cần thiết. Trước đó: bút Grab, Ctrl + chuột giữa chỉ dời điểm gốc. Groom Modifiers cho mọi loại Curve, Card Layers.
 
 ## Thay đổi gần nhất (đã commit và push 2026-12-27, chưa gộp vào `main`)
 
@@ -34,6 +34,13 @@ Năm việc người dùng yêu cầu ngày 2026-12-26, đã thử xong. Việc 
 | `SourceCode/Logic/guide_grab.py` | `_begin_move(root_only=)`, `_roots_in_brush` |
 | `SourceCode/Logic/guide_tool_settings.py` | Dòng hướng dẫn, tooltip Select Radius |
 | `HANDOFF.md` | Viết lại |
+
+## Đóng gói và bộ cài (đã commit và push 2026-12-27)
+
+- `Tools/MakePackage/make_package.py`: chạy bằng Python thường, tạo `dist/MT_HairTools_<ngày>.zip` (43 file). `dist/` đã có trong `.gitignore`.
+- Danh sách mục cần chép chỉ ghi ở `COPY_ITEMS`, `COPY_IGNORE` trong `install_MT_HairTools.py`, script đóng gói đọc lại từ đó. Thêm thư mục mới mà tool cần thì phải thêm vào `COPY_ITEMS`.
+- File cài bị tách khỏi thư mục tool thì báo lỗi và dừng, không đụng bản đang có.
+- Đã thử trên Maya 2023 và 2024: cài từ zip, từ cả thư mục dự án, từ file cài tách riêng, cài đè bản cũ, kéo từ bản đã cài.
 
 ## Việc đã xong
 
@@ -107,7 +114,7 @@ Năm việc người dùng yêu cầu ngày 2026-12-26, đã thử xong. Việc 
 
 ## Việc chưa xong
 
-- Chưa gộp năm việc ở trên vào `main`, chờ người dùng bảo.
+- Chưa gộp nhánh vào `main`, chờ người dùng bảo.
 - Người dùng chưa thử bằng chuột thật: Ctrl + chuột giữa của Grab, Groom Modifiers cho mọi loại Curve, Card Layers bản mới, Smooth % của Grab (lần trước báo rung, đã sửa), Fit To Hair Block, Wave & Curl, Clump, Align To Guides, Rebind, ô CVs, Display.
 - Chưa thử: Ctrl + click nút layer và Shift + click Extract All trên cửa sổ GS; giao diện Card Layers bản mới trên Maya 2024; chạy thật trên Python 2.7 và Maya 2025 trở lên (mới kiểm tra cú pháp 2.7).
 
@@ -146,7 +153,7 @@ Năm việc người dùng yêu cầu ngày 2026-12-26, đã thử xong. Việc 
 
 ## Git
 
-- `main` ở `279642a`. `claude/project-thread-z3hfbg` đi trước `main` 2 commit, đã push. `dev_guide` ở `c0cbb20`, là mốc quay lại trước Fit To Hair Block.
+- `main` ở `279642a`. `claude/project-thread-z3hfbg` đi trước `main` 3 commit, đã push. `dev_guide` ở `c0cbb20`, là mốc quay lại trước Fit To Hair Block.
 - `stash@{0}` là bản HANDOFF rút gọn của `dev_guide`, pop ra sẽ xung đột với file này.
 - Commit không thêm dòng Co-Authored-By. Không commit `SceneTest/` và `backup_before_restart_20261217_220151/`.
 - File code dùng CRLF: xem thay đổi bằng `git diff --ignore-cr-at-eol`. Sửa bằng script thì đọc `newline=''`, đổi về `\n`, ghi lại `\r\n`, và kiểm tra `count(chuỗi) == 1` trước khi thay.
